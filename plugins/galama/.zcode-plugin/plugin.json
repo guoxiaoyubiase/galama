@@ -1,0 +1,27 @@
+{
+  "name": "galama",
+  "version": "0.1.0",
+  "description": "小狐娘 · ZCode 任务管家，负责跨项目规划、并行派发、交付检查和返工跟进。",
+  "license": "Apache-2.0",
+  "homepage": "https://github.com/guoxiaoyubiase/galama",
+  "extension": {
+    "engines": { "zcode": "^1.4.0" },
+    "main": "./extension.js",
+    "activationEvents": ["onAvailable"],
+    "grants": ["sessions.write", "notifications"],
+    "protocols": { "sessions": 1, "rows": 4 },
+    "contributes": {
+      "views": [
+        {
+          "id": "home",
+          "title": { "zh-CN": "小狐娘", "en-US": "小狐娘" },
+          "icon": "sparkles",
+          "scope": "app"
+        }
+      ]
+    }
+  },
+  "slots": {
+    "nav.primary": [{ "id": "home", "target": { "view": "home" } }]
+  }
+}
