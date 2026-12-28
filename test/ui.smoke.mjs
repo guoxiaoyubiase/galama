@@ -9,6 +9,7 @@ import { activate, deactivate } from '../plugins/galama/extension.js';
 
 const { chromium } = createRequire(import.meta.url)(process.env.GALAMA_PLAYWRIGHT || 'playwright-core');
 const f = await fakeHost();
+f.ctx.extension.path = join(f.dataPath, 'plugin');
 const debug = process.env.GALAMA_DEBUG === '1';
 const browser = await chromium.launch({ headless: true, executablePath: process.env.GALAMA_BROWSER,
   args: ['--disable-background-networking', '--disable-component-update', '--disable-sync', '--no-first-run'] });
@@ -123,6 +124,22 @@ try {
   await button('查看验收').click();
   await modal.getByText(/补充安装步骤/).waitFor();
   assert.equal(await page.locator('img').count(), 0);
+  await button('返工', modal).click();
+  await modal.getByLabel('返工要求').fill('请在最后加一项签名检查。');
+  await modal.getByText('新增“必须包含”检查').click();
+  assert.equal(await modal.getByRole('combobox').inputValue(), 'README.md');
+  await modal.getByLabel('必须包含的原文').fill('核对签名');
+  await snap('revision');
+  await button('确认返工', modal).click();
+  await page.getByText('进行中', { exact: true }).first().waitFor();
+  assert.equal(f.calls.length, 4);
+  assert.match(f.calls[3].prompt, /"all":\["核对签名"\]/u);
+  await writeFile(join(f.dataPath, 'p0', 'README.md'), '# 安装\n- 核对签名\n');
+  f.finish(3, { complete: true, summary: '补充签名检查', files: ['README.md'] });
+  await refresh();
+  await page.getByText('检查通过', { exact: true }).first().waitFor();
+  await button('查看验收').click();
+  await modal.getByText(/包含.*核对签名/).first().waitFor();
   await button('验收', modal).click();
   await button('确认验收', modal).click();
   await page.getByText('已验收', { exact: true }).waitFor();
@@ -139,12 +156,26 @@ try {
   await page.getByText('手动任务', { exact: true }).waitFor();
   await button('设置').click();
   await modal.getByRole('radio', { name: '点赞' }).check();
+  const info = modal.locator('.monitor-info');
+  assert.equal(await info.isVisible(), false);
+  const fitsBetweenBars = () => modal.evaluate(node => {
+    const body = node.querySelector('.panel-body').getBoundingClientRect();
+    return body.top >= node.querySelector('.panel-title').getBoundingClientRect().bottom - 1 &&
+      body.bottom <= node.querySelector('.panel-actions').getBoundingClientRect().top + 1;
+  });
+  assert.ok(await fitsBetweenBars());
+  assert.ok(await modal.locator('.panel-body').evaluate(n => n.scrollHeight <= n.clientHeight + 1));
+  await page.locator('#toast').waitFor({ state: 'hidden' });
   await snap('settings');
   await page.setViewportSize({ width: 300, height: 582 });
+  assert.ok(await fitsBetweenBars());
   await snap('settings-narrow');
   await page.setViewportSize({ width: 404, height: 802 });
   await modal.getByLabel('项目并发数').selectOption('1');
   await modal.getByText('生成桌面悬浮窗状态文件').click();
+  assert.ok(await info.isVisible());
+  assert.ok((await modal.getByLabel('悬浮窗启动文件').inputValue()).endsWith('galama-monitor.cmd'));
+  assert.ok(await fitsBetweenBars());
   await button('保存', modal).click();
   await modal.waitFor({ state: 'hidden' });
   await waitPortrait('success');
@@ -158,6 +189,10 @@ try {
   await waitPortrait('success');
   await button('设置').click();
   assert.ok(await modal.getByRole('radio', { name: '点赞' }).isChecked());
+  assert.ok(await info.isVisible());
+  assert.ok((await modal.getByLabel('状态文件', { exact: true }).inputValue()).endsWith('status.txt'));
+  await modal.getByText('生成桌面悬浮窗状态文件').click();
+  assert.equal(await info.isVisible(), false);
   await modal.getByRole('radio', { name: '自动轮换' }).check();
   await button('保存', modal).click();
   await modal.waitFor({ state: 'hidden' });

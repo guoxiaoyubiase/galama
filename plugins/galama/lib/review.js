@@ -66,9 +66,18 @@ export async function verifyDelivery(session, checks, report) {
   // Only paths explicitly confirmed by the human AND returned by this turn
   // are eligible. Extra files are shown as reported, never auto-read.
   const results = [];
+  const existenceChecks = new Set();
   const local = session?.sourceServerId === 'local' || !session?.sourceServerId;
   for (const check of checks) {
     const { file, kind } = check;
+    if (kind === 'file_exists') {
+      // Old jobs may already be running with ambiguous repeated checks.
+      if (existenceChecks.has(file)) {
+        results.push({ passed: false, unchecked: true, detail: '重复的存在性检查，请人工核对原任务的文字要求' });
+        continue;
+      }
+      existenceChecks.add(file);
+    }
     const eligible = report.files.includes(file);
     if (!cache.has(file)) {
       const needsText = checks.some(other => other.file === file && other.kind !== 'file_exists');

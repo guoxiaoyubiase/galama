@@ -1,6 +1,6 @@
 {
   "name": "galama",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "小狐娘 · ZCode 任务管家，负责跨项目规划、并行派发、交付检查和返工跟进。",
   "license": "Apache-2.0",
   "homepage": "https://github.com/guoxiaoyubiase/galama",

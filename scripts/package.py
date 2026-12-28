@@ -13,7 +13,9 @@ TOP = [
     '.claude-plugin/marketplace.json', 'Install-galama.cmd', 'LICENSE', 'README.md',
     'docs/computer-use.md', 'docs/testing.md',
     'integration/README.md', 'integration/win7-logo.patch',
-    *('docs/screens/' + name + '.png' for name in ('desktop', 'plan', 'work', 'settings', 'monitor')),
+    *('docs/screens/' + name + '.png' for name in (
+        'desktop', 'plan', 'work', 'settings', 'monitor', 'revision',
+        'luna-changes', 'luna-rechecked', 'luna-revision')),
 ]
 RUNTIME = [
     '.zcode-plugin/plugin.json', 'package.json', 'extension.js', 'view.html',

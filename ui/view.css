@@ -80,7 +80,7 @@ nav button:hover:not(:disabled) {background:transparent}
 .alert {display:flex; align-items:center; gap:5px; margin:6px var(--pad); padding:8px 10px; color:var(--wait); background:var(--wait-bg); border-radius:10px; font-size:12px}
 .alert button {color:inherit}
 #main {flex:1; min-height:0; overflow:auto; padding:9px var(--pad) 17px; overscroll-behavior:contain; outline:none; container:feed / size}
-#main,dialog,textarea,#banner {scrollbar-width:thin; scrollbar-color:var(--line) transparent}
+#main,.panel-body,textarea,#banner {scrollbar-width:thin; scrollbar-color:var(--line) transparent}
 h1,h2,h3,p {margin:0}
 h1 {font-size:20px; font-weight:680; line-height:1.4; letter-spacing:-.5px}
 h2 {font-size:16px; font-weight:650; line-height:1.5}
@@ -148,11 +148,15 @@ dialog {
   background:var(--surface); border:1px solid var(--line); border-radius:17px; color:var(--ink); width:min(94vw,540px);
   max-height:95vh; padding:0; box-shadow:0 12px 60px #0002; overscroll-behavior:contain;
 }
+dialog[open] {display:grid; grid-template-rows:auto minmax(0,1fr) auto; grid-template-columns:minmax(0,1fr); overflow:hidden}
 dialog::backdrop {background:rgba(20,26,49,.37)}
-.panel-title,.panel-actions {background:var(--surface); padding:12px 15px; position:sticky; z-index:1}
-.panel-title {top:0; border-bottom:1px solid var(--line)}
-.panel-actions {bottom:0; border-top:1px solid var(--line)}
-.panel-body {padding:15px; display:flex; flex-direction:column; gap:14px; min-width:0}
+.panel-title,.panel-actions {background:var(--surface); padding:12px 15px}
+.panel-title {border-bottom:1px solid var(--line)}
+.panel-actions {border-top:1px solid var(--line)}
+.panel-body {padding:15px; display:flex; flex-direction:column; gap:14px; min-width:0; overflow:auto; overscroll-behavior:contain}
+.panel-body > * {flex:none}
+.panel-body:has(.appearance) {gap:10px}
+.monitor-info {gap:6px}
 .field {display:flex; flex-direction:column; gap:5px; font-size:13px; min-width:0}
 .field b {font-weight:600}
 .appearance {border:0; padding:0; margin:0; position:relative; gap:8px}

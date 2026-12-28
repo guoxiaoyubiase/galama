@@ -304,7 +304,18 @@ export class Manager {
         } else if (input.action === 'revise') {
           ensure((reviewable(job) || ['failed', 'stopped', 'accepted'].includes(job.status)) &&
             job.project && job.session && this.access === 'ready', '此任务不能直接返工，请核对原会话或新建草稿');
-          job.feedback = text(input.feedback, 1800, '返工要求');
+          const feedback = text(input.feedback, 1800, '返工要求');
+          if (input.requireText !== undefined) {
+            const file = input.requireText?.file;
+            ensure(job.checks.some(c => c.file === file), '请从原任务的检查文件中选择');
+            const extra = { kind: 'contains', file, all: input.requireText.all };
+            const { checks } = taskSpec({ ...job, checks: [...job.checks, extra] });
+            const added = checks.at(-1);
+            const banned = job.checks.filter(c => c.file === file && c.kind === 'not_contains').flatMap(c => c.any);
+            ensure(!added.all.some(term => banned.some(word => term.includes(word))), '新增文字与原任务的禁用词冲突');
+            job.checks = checks;
+          }
+          job.feedback = feedback;
           job.repairUsed = true;
           this.enqueue(job);
         } else {
@@ -330,6 +341,7 @@ export class Manager {
     const batch = items.map(item => {
       const job = this.job(item.id);
       ensure(job.version === item.version && job.status === 'draft', '草稿已更改，请重新确认');
+      taskSpec(job); // Revalidate persisted drafts made by older releases.
       const row = this.projects.find(p => p.key === item.projectKey);
       ensure(row && item.projectTitle === row.title, '请选择有效的项目，项目更名后需要重新确认');
       return { job, row };

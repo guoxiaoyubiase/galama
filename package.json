@@ -1,6 +1,6 @@
 {
-  "name": "galama-dev",
-  "version": "0.1.0",
+  "name": "galama",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "description": "galama, a Windows 7 compatible ZCode butler plugin",

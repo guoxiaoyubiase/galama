@@ -11,6 +11,40 @@ const spec = { title: '调整文档', prompt: '写一份中文的快速入门',
 const delivery = { summary: '说明已补全', complete: true, files: ['README.md'] };
 const ref = job => ({ id: job.id, version: job.version });
 
+test('a revision can require literal text on the same file without weakening earlier checks', async t => {
+  const { draft, dispatch, action, m, calls, dataPath, finish } = await fixture(t);
+  const path = join(dataPath, 'p0', 'README.md');
+  await writeFile(path, '## 安装\n');
+  const job = await draft({ ...spec, checks: [...spec.checks,
+    { kind: 'not_contains', file: 'README.md', any: ['TODO'] }] });
+  await dispatch([job]);
+  await m.tick();
+  finish(0, delivery);
+  await m.tick();
+  assert.equal(job.status, 'passed');
+  const original = JSON.stringify(job);
+  const update = (file, all) => action('revise', { ...ref(job), feedback: '保留已有内容，加上核对签名',
+    requireText: { file, all } });
+  for (const [file, all] of [['other.md', ['签名']], ['README.md', []],
+    ['README.md', ['TODO: 签名']], ['README.md', ['一\n二']], ['README.md', Array(9).fill('签名')]]) {
+    await assert.rejects(update(file, all));
+    assert.equal(JSON.stringify(job), original);
+  }
+  await update('README.md', ['核对签名']);
+  await m.tick();
+  assert.equal(calls[1].sessionId, calls[0].operation.sessionId);
+  assert.match(calls[1].prompt, /"all":\["核对签名"\]/u);
+  await writeFile(path, '## 安装\n核对发布签名');
+  finish(1, delivery);
+  await m.tick();
+  assert.equal(job.status, 'changes');
+  assert.deepEqual(job.results.map(r => r.passed), [true, true, false]);
+  await writeFile(path, '## 安装\n核对签名');
+  await action('recheck', ref(job));
+  assert.equal(job.status, 'passed');
+  assert.equal(calls.length, 2);
+});
+
 test('one persistent Jarvis-style planner, human-reviewed drafts, topic-aware digest', async t => {
   const { action, m, dataPath, calls, finish, topic, dispatch } = await fixture(t);
   await mkdir(join(dataPath, 'workspace'));
@@ -44,6 +78,21 @@ test('one persistent Jarvis-style planner, human-reviewed drafts, topic-aware di
   await dispatch([job]);
   await m.tick();
   assert.equal(calls[2].project.projectId, 'p0');
+});
+
+test('a stored 0.1.0 draft with repeated existence rules blocks dispatch until corrected', async t => {
+  const { m, draft, dispatch, action, calls } = await fixture(t);
+  const first = await draft();
+  const legacy = await draft();
+  legacy.checks = Array(3).fill({ kind: 'file_exists', file: 'README.md' });
+  await assert.rejects(dispatch([first, legacy]), /重复/);
+  await m.tick();
+  assert.equal(first.status, 'draft');
+  assert.equal(calls.length, 0);
+  await action('draft', { ...spec, ...ref(legacy) });
+  await dispatch([first, legacy]);
+  await m.tick();
+  assert.equal(calls.length, 1);
 });
 
 test('distinct projects overlap, the same project serializes and pause survives restart', async t => {

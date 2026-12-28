@@ -5,11 +5,14 @@ import { resolve } from 'node:path';
 const root = new URL('../', import.meta.url);
 export async function buildView() {
   const source = path => readFile(new URL(path, root), 'utf8').then(s => s.replaceAll('\r\n', '\n'));
-  const [page, css, js] = await Promise.all([
-    source('ui/template.html'), source('ui/view.css'), source('ui/view.js'),
+  const [page, css, js, manifest] = await Promise.all([
+    source('ui/template.html'), source('ui/view.css'), source('ui/view.js'), source('package.json'),
   ]);
+  const { version } = JSON.parse(manifest);
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid version in package.json');
   if (/<\/script/i.test(js) || /<\/style/i.test(css)) throw new Error('Invalid inline tag');
-  return page.replace('/* INLINE_CSS */', () => css).replace('/* INLINE_JS */', () => js);
+  return page.replace('/* INLINE_CSS */', () => css)
+    .replace('/* INLINE_JS */', () => js.replace('{{VERSION}}', version));
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   await writeFile(new URL('plugins/galama/view.html', root), await buildView());

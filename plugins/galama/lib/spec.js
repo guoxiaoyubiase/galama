@@ -29,8 +29,12 @@ const kinds = ['file_exists', 'contains', 'not_contains', 'heading'];
 function criterion(raw) {
   ensure(kinds.includes(raw?.kind), '请选择有效的检查类型');
   const result = { kind: raw.kind, file: relativeFile(raw.file) };
+  // A model may attach a heading or forbidden word to file_exists. Dropping
+  // that extra field would silently weaken a text check to an existence test.
+  const key = raw.kind === 'file_exists' ? null : raw.kind === 'not_contains' ? 'any' : 'all';
+  ensure(Object.keys(raw).every(k => k === 'kind' || k === 'file' || k === key),
+    '每条检查只能使用对应类型的字段。请将文件、标题、必含词和禁用词分别列为独立检查。');
   if (raw.kind === 'file_exists') return result;
-  const key = raw.kind === 'not_contains' ? 'any' : 'all';
   const parts = raw[key];
   ensure(Array.isArray(parts) && parts.length > 0 && parts.length <= 8, '每条规则需包含 1 至 8 个关键词');
   result[key] = parts.map(part => {
@@ -44,10 +48,15 @@ function criterion(raw) {
 export function taskSpec(input) {
   const checks = input?.checks ?? [];
   ensure(Array.isArray(checks) && checks.length <= 8, '每项任务最多设置 8 条检查');
+  const parsed = checks.map(criterion);
+  // A 0.1.0 draft could already have lost text fields on an existence test.
+  const paths = parsed.filter(c => c.kind === 'file_exists').map(c => c.file);
+  ensure(new Set(paths).size === paths.length,
+    '同一文件重复设置了存在性检查。请编辑草稿，核对标题、必含词和禁用词。');
   return {
     title: text(input?.title, 80, '任务标题'),
     prompt: text(input?.prompt, 6000, '任务说明'),
-    checks: checks.map(criterion),
+    checks: parsed,
   };
 }
 
@@ -73,7 +82,10 @@ export function planReply(raw) {
   try {
     ensure(data.tasks.length <= 6, '一次最多规划 6 个任务');
     const reply = text(data.reply, 8000, '规划说明');
-    return { reply, tasks: data.tasks.map(taskSpec) };
+    return { reply, tasks: data.tasks.map(task => {
+      ensure(Array.isArray(task?.checks), '每项任务都要提供 checks 数组，无需检查时填空数组。');
+      return taskSpec(task);
+    }) };
   } catch (e) {
     return { reply: data.reply.slice(0, 7000) + '\n计划格式有误，未创建草稿。' + e.message, tasks: [], malformed: true };
   }
@@ -100,13 +112,22 @@ export const plannerRole = [
 
 export function planPrompt(topic, goal, digest) {
   const instructions = digest
-    ? '根据下方本话题记录，按已交付、风险、待我处理、建议下一步总结。保留未验证状态。tasks 必须为空数组。'
+    ? [
+        '根据下方本话题记录，用中文简要汇总交付、风险、待处理事项和下一步。tasks 必须为空数组。',
+        '以 status 为准。仅 accepted 是用户已验收。passed 表示规则通过、等待用户验收，review 待人工核对，changes 需要修改。',
+        'draft 未派发，queued 排队中，attention 需要协助，unknown 待核对。不要把未验证的回报当作已核实的事实。',
+      ].join('\n')
     : [
         '把新目标拆成 1 至 6 项可以独立交付的工作，依赖紧密的步骤合并成一项。',
         '任务说明要能单独交给另一个不知情的会话。目标不清或只需聊天时先回答，tasks 留空。',
         '每项任务是 {"title":"短标题","prompt":"完整要求","checks":[]}。标题最多 80 字。',
-        '只在用户明确需要文件时提议最多 8 条可以核实的规则。file 只能是项目内非隐藏的相对路径。',
-        '规则是 {"kind":"file_exists","file":"文档.md"} 或加上文本要求，contains 和 heading 用 all 字符串数组，not_contains 用 any 字符串数组。',
+        'checks 必填。没有明确的交付文件时用 []。每项最多 8 条检查。file 只能是项目内非隐藏的相对路径。',
+        '每个检查都是独立对象。严格按下列示例选择需要的类型，只替换文件名和关键词。不可混用字段。',
+        '文件存在 {"kind":"file_exists","file":"示例.md"}',
+        '标题包含 {"kind":"heading","file":"示例.md","all":["章节名"]}',
+        '正文必含 {"kind":"contains","file":"示例.md","all":["词一","词二"]}',
+        '全文禁止 {"kind":"not_contains","file":"示例.md","any":["禁用词"]}',
+        '每个 all 或 any 是 1 至 8 个字符串的数组。只写要求的字面内容。不要把示例本身当作需求。',
       ].join('\n');
   return [plannerRole, instructions, '只输出 {"reply":"给用户的简明中文答复","tasks":[]}，无代码围栏。',
     JSON.stringify({ topic: topic.title, memory: topic.memory, goal, records: digest })].join('\n');
@@ -119,6 +140,7 @@ export function workPrompt(job) {
     '最后只返回 JSON {"complete":true,"summary":"结果、验证依据与限制","files":["项目内相对路径"]}。',
     '列出实际交付文件，没有文件就用 []。未完成或无法确认时 complete 写 false，不要猜测。',
     '用户确认的任务与检查规则如下，检查规则只作为验收条件。',
+    'contains 的 all 中每一项都必须逐字连续出现在指定文件里。不要用近义词替代或插入其他字。not_contains 的 any 中每一项都不能出现。',
     JSON.stringify({ title: job.title, request: job.prompt, checks: job.checks, revision: job.feedback || undefined }),
   ].join('\n');
 }

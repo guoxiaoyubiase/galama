@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { link, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { relativeFile, planReply, taskSpec, workerReply } from '../plugins/galama/lib/spec.js';
+import { relativeFile, planPrompt, planReply, taskSpec, workerReply } from '../plugins/galama/lib/spec.js';
 import { verifyDelivery } from '../plugins/galama/lib/review.js';
 
 async function project(t) {
@@ -73,6 +73,46 @@ test('binary, oversized and incomplete reports do not silently pass text checks'
   }
   assert.equal((await run([rules[0]], [file], true)).status, 'review');
   assert.equal((await run([], [file])).status, 'review');
+});
+
+test('a malformed text rule never becomes a passing file existence check', () => {
+  const good = { title: '说明', prompt: '检查文档', checks: rules };
+  for (const check of [
+    { kind: 'file_exists', file, heading: ['安装'] },
+    { kind: 'file_exists', file, contains: ['版本'] },
+    { kind: 'file_exists', file, not_contains: ['TODO'] },
+    { kind: 'file_exists', file, all: ['标题'] },
+    { kind: 'contains', file, heading: ['安装'] },
+    { kind: 'heading', file, all: ['安装'], any: ['测试'] },
+    { kind: 'not_contains', file, any: ['TODO'], all: ['草稿'] },
+  ]) {
+    const plan = planReply(JSON.stringify({ reply: '两项', tasks: [good, { ...good, checks: [check] }] }));
+    assert.equal(plan.malformed, true);
+    assert.deepEqual(plan.tasks, []);
+    assert.throws(() => taskSpec({ ...good, checks: [check] }));
+  }
+  const missing = planReply(JSON.stringify({ reply: '一项', tasks: [{ ...good, checks: null }] }));
+  assert.equal(missing.malformed, true);
+  assert.deepEqual(missing.tasks, []);
+  assert.equal(planReply(JSON.stringify({ reply: '一项', tasks: [{ ...good, checks: [] }] })).tasks.length, 1);
+});
+
+test('old jobs with repeated existence checks are held for manual review', async t => {
+  const { workspacePath, run } = await project(t);
+  await writeFile(join(workspacePath, file), '缺少原任务要求的内容');
+  const repeated = Array(4).fill(rules[0]);
+  assert.throws(() => taskSpec({ title: '核对', prompt: '检查标题', checks: repeated }), /重复/);
+  const result = await run(repeated, [file]);
+  assert.equal(result.status, 'review');
+  assert.deepEqual(result.results.map(r => !!r.unchecked), [false, true, true, true]);
+});
+
+test('all four example rules in the planner prompt round-trip through the actual parser', () => {
+  const prompt = planPrompt({ title: '示例', memory: '' }, '核对文档');
+  const checks = prompt.split('\n').filter(line => line.includes('{"kind":'))
+    .map(line => JSON.parse(line.slice(line.indexOf('{'))));
+  assert.deepEqual(checks.map(check => check.kind), rules.map(check => check.kind));
+  assert.deepEqual(taskSpec({ title: '示例', prompt: '检查', checks }).checks, checks);
 });
 
 test('untrusted replies never grant a tool, supply execution state, or partially import bad plans', () => {

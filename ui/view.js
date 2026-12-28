@@ -456,20 +456,23 @@
     const paused = check('暂停新的派发，继续跟踪已发出的会话', s.paused);
     const notify = check('需要处理或验收时发送系统通知', s.notify);
     const monitor = check('生成桌面悬浮窗状态文件', s.monitor);
+    const info = div('column monitor-info',
+      div('note', '悬浮窗只读取计数、暂停状态、形象编号和更新时间。保存后手动运行启动文件，关闭小窗即可退出。'),
+      data.monitorPath && label('状态文件', copyPath(data.monitorPath)),
+      data.launcherPath && label('悬浮窗启动文件', copyPath(data.launcherPath)));
+    info.hidden = !monitor.input.checked;
+    monitor.input.addEventListener('change', () => { info.hidden = !monitor.input.checked; });
     const content = [
       portrait,
       label('模型', model, '应用于下一轮规划及新派发的任务。返工沿用原模型。'),
       label('项目并发数', parallel, '同一项目按顺序执行。管家主会话独立运行。'),
-      paused.view, notify.view, monitor.view,
-      div('note', '悬浮窗只读取计数、暂停状态、形象编号和更新时间。保存后手动运行下方的启动文件，关闭窗口即可退出。'),
+      paused.view, notify.view, monitor.view, info,
     ];
-    if (data.monitorPath) content.push(label('状态文件', copyPath(data.monitorPath)));
-    if (data.launcherPath) content.push(label('悬浮窗启动文件', copyPath(data.launcherPath)));
     content.push(div('row wrap', btn('请求权限', () => change('grant'), 'compact line'),
       data.brain.canOpen && btn('打开主会话', () => openJob(data.brain), 'compact line'),
       !active(data.brain) && data.brain.canOpen && btn('更换主会话', () => confirm('更换管家主会话',
         '下次发送时新建管家会话。原会话、备忘和任务记录保留。', '更换', () => change('reset')), 'compact line')),
-      div('sub', '小狐娘 0.1.0 · 社区插件。GLM 娘角色原案来自 B 站 ZipZipPipe，插画由 GPT Image 生成。'));
+      div('sub', '小狐娘 {{VERSION}} · 社区插件。GLM 娘角色原案来自 B 站 ZipZipPipe，插画由 GPT Image 生成。'));
     showDialog('设置', content, [cancel(), btn('保存', () => change('settings', {
       parallel: Number(parallel.value), model: model.value, paused: paused.input.checked,
       notify: notify.input.checked, monitor: monitor.input.checked, portrait: portrait.querySelector(':checked').value,
@@ -577,6 +580,31 @@
     return btn('移除', () => confirm('移除任务记录', '仅移除小狐娘里的这项记录。ZCode 会话和项目文件均保留。', '移除',
       () => change('remove', ref(job)), true), 'compact danger');
   }
+  function reviseDialog(job) {
+    const feedback = field('', 1800, 4, '还需修改什么？请描述预期结果。');
+    const content = [label('返工要求', feedback, '将再次调用模型。原有检查会保留，文字描述需你自行核对。')];
+    const paths = [...new Set(job.checks.map(check => check.file))];
+    const include = check('新增“必须包含”检查', false);
+    const file = select(paths.map(path => [path, path]), paths[0], '检查文件');
+    const terms = field('', 1031, 3, '例如：核对签名');
+    if (paths.length && job.checks.length < 8) {
+      const rule = div('item column', label('检查文件', file),
+        label('必须包含的原文', terms, '每行一条，最多 8 条。逐字匹配，后续返工也会保留。'));
+      rule.hidden = true;
+      include.input.addEventListener('change', () => { rule.hidden = !include.input.checked; });
+      content.push(include.view, rule);
+    } else if (paths.length) {
+      content.push(sub('已有 8 条检查。若要调整规则，可以复制为新草稿。'));
+    }
+    showDialog('发回原会话', content, [cancel(), btn('确认返工', () => {
+      const input = { ...ref(job), feedback: feedback.value };
+      if (include.input.checked) input.requireText = {
+        file: file.value, all: terms.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+      };
+      return change('revise', input, () => { tab = 'tasks'; filter = 'all'; });
+    }, 'solid')]);
+    feedback.focus();
+  }
   async function detail(item) {
     const job = await call('detail', { id: item.id });
     if (job.status === 'draft') return editDraft(job);
@@ -620,13 +648,8 @@
       await change('recheck', ref(job));
       await detail(job);
     }, 'line compact', 'refresh'));
-    if (job.canOpen && !active(job) && job.status !== 'queued') actions.push(btn('返工', () => {
-      const feedback = field('', 1800, 5, '还需修改什么？请描述预期结果。');
-      showDialog('发回原会话', [label('返工要求', feedback, '将再次调用模型，并沿用这项任务的检查规则。')], [cancel(),
-        btn('确认返工', () => change('revise', { ...ref(job), feedback: feedback.value },
-          () => { tab = 'tasks'; filter = 'all'; }), 'solid')]);
-      feedback.focus();
-    }, 'line compact'));
+    if (job.canOpen && !active(job) && job.status !== 'queued')
+      actions.push(btn('返工', () => reviseDialog(job), 'line compact'));
     if (needsReview(job)) actions.push(btn('验收', () => confirm('确认验收',
       job.status === 'passed' ? '已通过设定的文件检查，请确认实际工作也符合预期。' :
       '仍有需要人工判断的内容。请先打开原会话和文件核实，再确认验收。', '确认验收',
