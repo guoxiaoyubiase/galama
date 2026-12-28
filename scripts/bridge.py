@@ -1,0 +1,197 @@
+"""Targeted application integration for the ZCode v4.0.0 Win7 Desktop bundle.
+Only the workspace view switch, navigation row, host preload and boot entry change.
+Refuse version drift instead of applying heuristic replacements.
+"""
+
+import base64
+import hashlib
+import json
+import struct
+import subprocess
+from pathlib import Path
+
+UI = "out/renderer/assets/styles-Dx0a97EW.js"
+PRELOAD = "out/preload/index.cjs"
+SHELL = "out/renderer/index.html"
+BOOT = "out/main/win7.mjs"
+BASE_SHA = "620703f3bf8e1905a52994de55f448dc6b9bf0a6752814248e0e5f38e5e4ea09"
+ROOT = Path(__file__).resolve().parents[1]
+DESK = ROOT / "desktop"
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def read(path):
+    return (DESK / path).read_text(encoding="utf-8")
+
+
+def b64(data):
+    return base64.b64encode(data).decode("ascii")
+
+
+def ui(source):
+    # React components map directly to WorkspaceShellLayout.tsx,
+    # ProjectSidebarNavigation.tsx and App.tsx in the pinned source.
+    def change(old, new, n=1):
+        nonlocal source
+        if source.count(old) != n:
+            raise ValueError("ZCode main view changed: " + old)
+        source = source.replace(old, new)
+
+    slot = "(0,$.jsx)(MPt,{onCreateTask:t}),"
+    nav = """!e.isWebRemoteControl&&e.navPrimarySlot?.openFox?(0,$.jsxs)(X,{
+      variant:'ghost',size:'lg',className:'w-full justify-start gap-2 '+(e.navPrimarySlot.foxActive?'bg-selected text-foreground':''),
+      'data-testid':'galama-sidebar-open','aria-pressed':e.navPrimarySlot.foxActive,
+      onClick:e.navPrimarySlot.openFox,children:[
+      (0,$.jsx)('span',{className:'galama-mark',children:(0,$.jsx)('img',{
+        src:'../../desktop/art/glm.png',alt:'',draggable:false})}),'小狐娘',
+      (0,$.jsx)('span',{className:'galama-indicator','aria-hidden':true})]}):null,""".replace("\n", "")
+    change(slot, slot + nav)
+    old = "(0,Q.useMemo)(()=>({sessionId:Ee,onOpenDraftUi:qr,onShowChat:Kr}),[Ee,qr,Kr])"
+    change(
+        old,
+        "(0,Q.useMemo)(()=>({sessionId:Ee,onOpenDraftUi:qr,onShowChat:Kr,foxActive:n==='galama',openFox:B&&!on?()=>l('galama'):null}),[Ee,qr,Kr,n,l,B,on])",
+    )
+    view = "n===`plugin-store`&&!on?"
+    galama = """n==='galama'&&!on&&B?(0,$.jsx)('main',{
+      'data-testid':'galama-desktop-main',className:'flex h-full min-h-0 flex-1 flex-col bg-background',
+      children:(0,$.jsx)(h6,{isDesktop:!!B,sectionLabel:'小狐娘',ariaLabel:'小狐娘',
+      children:(0,$.jsx)('iframe',{'data-galama-main':'true','data-project':L?'':(I||''),
+      title:'小狐娘',src:'../../desktop/inlay.html',sandbox:'allow-scripts',
+      style:{display:'block',flex:'1 1 0%',width:'100%',minHeight:0,border:'none'}})})}):""".replace("\n", "")
+    change(view, galama + view, 2)
+    change("n!==`automations`&&n!==`plugin-store`", "n!=='galama'&&n!==`automations`&&n!==`plugin-store`", 2)
+    for token in (
+        "Yr=n===`plugin-store`?Kr:ot",
+        "Xr=n===`plugin-store`||me",
+        "Wr=pr===`plugin-store`?xr:Nr",
+        "Gr=pr===`plugin-store`||Lr",
+    ):
+        var = "pr" if "pr===" in token else "n"
+        change(
+            token,
+            token.replace(
+                var + "===`plugin-store`", "(" + var + "==='galama'||" + var + "===`plugin-store`)"
+            ),
+        )
+    old = "(0,Q.useEffect)(()=>Tft(Br),[Br]);"
+    change(
+        old,
+        old
+        + "(0,Q.useEffect)(()=>{const open=()=>{Cr();mr('galama')};window.addEventListener('galama:navigate',open);return()=>window.removeEventListener('galama:navigate',open)},[Cr]);",
+    )
+    change(
+        "on&&(n===`automations`||n===`plugin-store`)",
+        "on&&(n===`automations`||n===`plugin-store`||n===`galama`)",
+    )
+    return source
+
+
+def shell(source):
+    css = """<style>
+    .galama-mark {display:inline-flex;position:relative;overflow:visible;align-items:center;justify-content:center;width:16px;height:16px;flex:none}
+    .galama-mark img {width:22px;height:22px;max-width:none;object-fit:contain;pointer-events:none}
+    .galama-indicator {display:none;width:7px;height:7px;border-radius:50%;margin-left:auto;margin-right:3px}
+    [data-galama-busy] .galama-indicator {display:block;background:#608de9}
+    [data-galama-notice] .galama-indicator {display:block;background:#ef9a3f}
+    [data-extension-item="galama@galama-community/home"] {display:none!important}
+    </style>"""
+    return source.replace("</head>", css + "</head>", 1)
+
+
+def inlay():
+    # Opaque sandbox keeps the ZCode bridge inaccessible. Only an authenticated
+    # MessagePort can call the local Galama service. No remote dependencies.
+    html = read("ui/index.html")
+    script = subprocess.check_output(["node", "scripts/bundle.mjs"], cwd=ROOT).decode("utf8")
+    assert "</script" not in script
+    signature = b64(hashlib.sha256(script.encode()).digest())
+    style = read("ui/style.css") + "\n" + read("ui/mini.css")
+    return (
+        html.replace("{{digest}}", signature)
+        .replace("{{style}}", style)
+        .replace("{{script}}", script)
+        .encode()
+    )
+
+
+def walk(tree, prefix=""):
+    for name, record in tree["files"].items():
+        key = prefix + name
+        if "files" in record:
+            yield from walk(record, key + "/")
+        else:
+            yield key, record
+
+
+def integrate(base, out, extras):
+    changes = {
+        UI: ui,
+        SHELL: shell,
+        PRELOAD: lambda s: s + "\n;\n" + read("zcode-preload.cjs") + "\n",
+        BOOT: lambda s: s.replace(
+            "await import('./index.js');",
+            """await import('../../desktop/main.mjs');
+  await import('./index.js');""",
+        ),
+    }
+    with base.open("rb") as src:
+        if hashlib.file_digest(src, "sha256").hexdigest() != BASE_SHA:
+            raise ValueError("Unexpected ZCode Win7 archive")
+        src.seek(0)
+        magic, size, payload, length = struct.unpack("<4I", src.read(16))
+        assert magic == 4 and payload + 4 == size and length <= payload - 4
+        tree = json.loads(src.read(length))
+        assert "desktop" not in tree["files"]
+        offset = 8 + size
+        for name in extras:
+            entry = tree
+            parts = name.split("/")
+            for part in parts[:-1]:
+                entry = entry["files"].setdefault(part, {"files": {}})
+            assert parts[-1] not in entry["files"]
+            entry["files"][parts[-1]] = {}
+        chunks = []
+        pos = 0
+        for path, entry in walk(tree):
+            if "link" in entry or entry.get("unpacked"):
+                continue
+            start = offset + int(entry.get("offset", 0))
+            data = extras.get(path)
+            if path in changes:
+                src.seek(start)
+                raw = src.read(entry["size"])
+                assert sha(raw) == entry["integrity"]["hash"]
+                data = changes.pop(path)(raw.decode("utf-8")).encode("utf-8")
+                assert data != raw
+            if data is not None:
+                block = 4194304
+                entry.update(
+                    size=len(data),
+                    integrity={
+                        "algorithm": "SHA256",
+                        "hash": sha(data),
+                        "blockSize": block,
+                        "blocks": [sha(data[i : i + block]) for i in range(0, len(data), block)],
+                    },
+                )
+            entry["offset"] = str(pos)
+            chunks.append((start, entry["size"], data))
+            pos += entry["size"]
+        if changes:
+            raise ValueError("Missing Desktop components: " + ",".join(changes))
+        header = json.dumps(tree, ensure_ascii=False, separators=(",", ":")).encode()
+        padding = b"\0" * (-len(header) % 4)
+        size = 4 + len(header) + len(padding)
+        with out.open("xb") as dst:
+            dst.write(struct.pack("<4I", 4, size + 4, size, len(header)) + header + padding)
+            for start, length, data in chunks:
+                if data is None:
+                    src.seek(start)
+                    data = src.read(length)
+                if len(data) != length:
+                    raise ValueError("Truncated archive")
+                dst.write(data)
+        return sha(header)

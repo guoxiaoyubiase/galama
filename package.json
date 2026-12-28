@@ -1,15 +1,22 @@
 {
   "name": "galama",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
-  "description": "galama, a ZCode desktop butler with experimental Windows 7 support",
+  "description": "Galama, an integrated assistant for ZCode Desktop with experimental Windows 7 support",
   "license": "Apache-2.0",
   "scripts": {
-    "build": "node scripts/build.mjs",
+    "build": "python scripts/desktop.py",
     "test": "node --test test/*.test.js",
     "check": "node scripts/check.mjs",
-    "package": "python scripts/package.py"
+    "test:desktop": "node test/zcode.accept.mjs",
+    "test:native": "node test/computer-use/native.mjs"
   },
-  "engines": { "node": ">=24" }
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "playwright-core": "1.59.1"
+  }
 }

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{{digest}}'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小狐娘</title>
+  <style>{{style}}</style>
+</head>
+<body>
+<div id="chat">
+<header id="top">
+  <div id="right"></div>
+</header>
+<main id="shell">
+  <button id="profile" aria-label="小狐娘的活动" title="查看活动" aria-controls="rail">
+    <img id="avatar" alt="" draggable="false">
+    <span id="badge"><b>小狐娘</b><span id="status"></span></span>
+  </button>
+  <div id="miniTools" hidden></div>
+  <div id="miniUpdates" hidden></div>
+  <div id="alert" hidden></div>
+  <div id="welcome" aria-hidden="true">想让我跟进什么？</div>
+  <section id="history" aria-label="聊天记录" tabindex="0">
+    <div id="thread" role="log" aria-live="polite" aria-relevant="additions"></div>
+  </section>
+  <section id="bottom">
+    <button id="jump" class="icon" title="跳到最新消息" aria-label="跳到最新消息" hidden></button>
+    <div id="context"></div>
+    <div id="compose">
+      <div id="replying" hidden></div>
+      <div id="selected" hidden></div>
+      <div id="composeRow">
+        <button id="plus" class="icon" aria-label="添加" title="添加文件、关联项目或操作电脑"></button>
+        <textarea id="text" rows="1" maxlength="7000" placeholder="给小狐娘发消息" aria-label="给小狐娘发消息" spellcheck="false"></textarea>
+        <button id="send" class="icon" title="发送" aria-label="发送" disabled></button>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+<button id="veil" aria-label="收起侧栏" hidden></button>
+<aside id="rail" aria-label="小狐娘资料" hidden>
+  <div id="railCorner"></div>
+  <button id="identity" aria-label="自定义小狐娘" title="自定义小狐娘">
+    <img id="portrait" alt="" draggable="false">
+    <strong>小狐娘</strong>
+  </button>
+  <nav id="sections" role="tablist" aria-label="小狐娘"></nav>
+  <div id="railHeading" hidden></div>
+  <div id="railBody" role="tabpanel" tabindex="0"></div>
+</aside>
+<dialog id="sheet" aria-labelledby="panelTitle">
+  <div id="panelHead"></div>
+  <div id="panelBody"></div>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>{{script}}</script>
+</body>
+</html>

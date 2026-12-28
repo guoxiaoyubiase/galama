@@ -3,5 +3,4 @@
 *.zip binary
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
-plugins/galama/view.html linguist-generated=true
-integration/*.patch text eol=lf whitespace=-blank-at-eol
+*.ico binary

@@ -1,68 +1,81 @@
-import { readFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
-import { strict as assert } from 'node:assert';
+// Check the packaged import graph, not just the working directory.
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { Script } from 'node:vm';
-import { buildView } from './build.mjs';
-import { poses } from '../plugins/galama/lib/portraits.js';
-
-const root = new URL('../', import.meta.url);
-const source = path => readFile(new URL(path, root), 'utf8').then(s => s.replaceAll('\r\n', '\n'));
-const json = path => source(path).then(JSON.parse);
-const market = await json('.claude-plugin/marketplace.json');
-const plugin = await json('plugins/galama/.zcode-plugin/plugin.json');
-const entry = market.plugins[0];
-assert.equal(market.name, 'galama-community');
-assert.equal(entry.name, 'galama');
-assert.equal(entry.displayName, 'galama');
-assert.deepEqual(entry.displayName_i18n, { 'zh-CN': 'galama', 'en-US': 'galama' });
-assert.equal(entry.icon, 'https://raw.githubusercontent.com/guoxiaoyubiase/galama/v' + entry.version + '/plugins/galama/art/glm.png');
-assert.equal(entry.name, plugin.name);
-assert.equal(entry.name, (await json('package.json')).name);
-assert.equal(entry.name, (await json('plugins/galama/package.json')).name);
-assert.equal(entry.version, plugin.version);
-assert.equal(entry.version, (await json('package.json')).version);
-assert.equal(entry.version, (await json('plugins/galama/package.json')).version);
-assert.equal(entry.source, './plugins/galama');
-assert.deepEqual(entry.extensionSummary, { engines: plugin.extension.engines, grants: plugin.extension.grants });
-assert.deepEqual(plugin.extension.grants, ['sessions.write', 'notifications']);
-assert.deepEqual(plugin.extension.protocols, { sessions: 1, rows: 4 });
-const view = plugin.extension.contributes.views[0];
-assert.equal(view.scope, 'app');
-assert.equal(view.title['zh-CN'], '小狐娘');
-assert.equal(view.title['en-US'], '小狐娘');
-assert.equal(plugin.slots['nav.primary'][0].target.view, view.id);
-
-const html = await source('plugins/galama/view.html');
-assert.ok(html === await buildView(), 'Rebuild the embedded view with node scripts/build.mjs');
-assert.match(html, /class="brand">小狐娘<\/strong>/);
-assert.ok(!html.includes('Galama'));
-assert.match(html, /<title>小狐娘<\/title>/);
-assert.ok(html.includes('小狐娘 ' + entry.version + ' · 社区插件'));
-assert.ok(!html.includes('{{VERSION}}'));
-const integration = await source('integration/win7-logo.patch');
-assert.ok(integration.includes('[data-extension-item="galama@galama-community/home"]'));
-assert.ok(integration.includes('[data-side-pane-tab-id="extension-view:galama@galama-community/home"]'));
-assert.ok(integration.includes('n==="galama@galama-community"&&o.name==="galama"'));
-assert.ok(integration.includes('?"小狐娘":o.name,roots:[s],primaryRoot:s}'));
-assert.match(html, /'byline', div\('portrait'\), el\('strong', '', '小狐娘'\)/);
-const monitor = await source('plugins/galama/monitor/Monitor.cs');
-const launcher = await source('plugins/galama/galama-monitor.cmd');
-assert.match(monitor, /Label\(g, "小狐娘", Ink/);
-assert.ok(monitor.includes(poses.map(s => '"' + s + '.png"').join(', ')));
-for (const pose of poses) {
-  assert.ok(launcher.includes('art\\' + pose + '.png",' + pose + '.png'));
-  assert.ok(html.includes(pose + ': '));
+import { execFileSync } from 'node:child_process';
+import { build } from 'esbuild';
+import { poses } from '../desktop/shared.mjs';
+const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+const manifest = JSON.parse(read('package.json'));
+assert.equal(manifest.name, 'galama');
+for (const name of ['done-checks', 'review-tier']) {
+  const file = 'desktop/vendor/minimax/' + name;
+  const generated =
+    '// Generated from MiniMax Code ' +
+    name +
+    '.ts (MIT). See LICENSE and NOTICE here.\n' +
+    stripTypeScriptTypes(read(file + '.ts')).replace(/[ \t]+$/gm, '');
+  assert.equal(read(file + '.js'), generated);
 }
-assert.ok(Buffer.byteLength(html) < 16 * 1024 * 1024);
-assert.ok(!/<script[^>]+src=|<iframe|https?:\/\/(?!www\.w3\.org)/i.test(html), 'No external assets');
-new Script(await source('ui/view.js'));
-new Script(html.split('<script>')[1].split('</script>')[0]);
-const vendor = 'plugins/galama/vendor/minimax/done-checks.';
-const ts = await source(vendor + 'ts');
-assert.equal(createHash('sha256').update(ts).digest('hex'),
-  '335422327106e58a308ac34a5466a06a73ffe843fa283583d37133ca1510f812');
-const js = await source(vendor + 'js');
-assert.equal(js.slice(js.indexOf('\n') + 1), stripTypeScriptTypes(ts).replace(/ +$/gm, ''));
-assert.equal(await source('LICENSE'), await source('plugins/galama/LICENSE'));
-console.log('galama ' + entry.version + ' manifests, UI, vendored checks and license OK');
+const inspect = (entry, platform) =>
+  build({
+    entryPoints: [entry],
+    bundle: true,
+    format: 'esm',
+    write: false,
+    platform,
+    metafile: true,
+    external: platform === 'node' ? ['electron'] : [],
+  });
+const main = await inspect('desktop/main.mjs', 'node');
+const browser = await inspect('desktop/ui/app.js', 'browser');
+const sources = readdirSync('desktop', { recursive: true }).map(f => 'desktop/' + f.replaceAll('\\', '/'));
+const scripts = sources.filter(s => /\.(mjs|js|cjs)$/.test(s));
+const preload = 'desktop/zcode-preload.cjs';
+assert.deepEqual(
+  [...new Set([...Object.keys(main.metafile.inputs), ...Object.keys(browser.metafile.inputs), preload])].sort(),
+  scripts.sort(),
+);
+execFileSync(process.execPath, ['--check', preload], { windowsHide: true });
+const assets = Object.keys(poses)
+  .filter(k => k !== 'auto')
+  .map(k => 'desktop/art/' + k + '.png');
+assert.deepEqual(assets.sort(), sources.filter(s => s.endsWith('.png')).sort());
+const python = [
+  'import sys,json',
+  "sys.path.insert(0,'scripts')",
+  'import desktop,bridge',
+  'files=desktop.desktop_files()',
+  "print(json.dumps([desktop.VERSION,sorted(k for k in files if not k.endswith('.json')),len(bridge.inlay())]))",
+].join('\n');
+const [version, bundled, length] = JSON.parse(
+  execFileSync('python', ['-c', python], { encoding: 'utf8', windowsHide: true }),
+);
+assert.equal(version, manifest.version);
+assert.deepEqual(bundled, [...Object.keys(main.metafile.inputs), ...assets].sort());
+assert.ok(length < 160 * 1024, 'Do not embed artwork or third-party runtimes inside the UI');
+const html = read('desktop/ui/index.html');
+const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
+assert.equal(ids.length, new Set(ids).size);
+const app = scripts
+  .filter(s => !s.includes('vendor/'))
+  .map(read)
+  .join('\n');
+assert.doesNotMatch(
+  app,
+  /new BrowserWindow\b|navigator\.mediaDevices|new AudioContext|speechSynthesis|webContents\.executeJavaScriptInIsolatedWorld/,
+);
+assert.match(read(preload), /allow-scripts/);
+assert.doesNotMatch(read(preload), /allow-same-origin|allow-popups/);
+assert.doesNotMatch(read('desktop/ui/index.html'), /\son[a-z]+=\s*"/);
+console.log(
+  'Verified Galama',
+  version,
+  ',',
+  scripts.length,
+  'runtime sources,',
+  assets.length,
+  'portraits,',
+  length,
+  'bytes of UI',
+);
