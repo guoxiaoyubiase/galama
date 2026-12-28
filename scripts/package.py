@@ -15,13 +15,17 @@ TOP = [
     'integration/README.md', 'integration/win7-logo.patch',
     *('docs/screens/' + name + '.png' for name in (
         'desktop', 'plan', 'work', 'settings', 'monitor', 'revision',
+        'nudge', 'activity', 'activity-wide', 'follow-revision', 'sequence', 'computer',
+        'self-check', 'reminders',
         'luna-changes', 'luna-rechecked', 'luna-revision')),
 ]
 RUNTIME = [
     '.zcode-plugin/plugin.json', 'package.json', 'extension.js', 'view.html',
     'LICENSE', 'NOTICE.md', 'galama-monitor.cmd', 'monitor/Monitor.cs',
+    'desktop/Control.cs', 'desktop/Diagnostic.cs',
     *('art/' + key + '.png' for key in ('glm', 'focus', 'study', 'success')),
-    *('lib/' + key + '.js' for key in ('ledger', 'manager', 'portraits', 'review', 'sessions', 'spec')),
+    *('lib/' + key + '.js' for key in ('activity', 'computer', 'documents', 'native',
+                                        'ledger', 'manager', 'portraits', 'review', 'sessions', 'spec')),
     *('vendor/minimax/' + key for key in ('done-checks.ts', 'done-checks.js', 'LICENSE', 'NOTICE')),
 ]
 

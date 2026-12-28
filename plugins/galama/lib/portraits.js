@@ -6,9 +6,9 @@ export const poseInterval = 60_000;
 
 function scene(state, now) {
   const busy = ['sending', 'running', 'stopping'];
-  if ([state.brain, ...state.tasks].some(j => ['attention', 'unknown'].includes(j.status))) return 'study';
+  if ([state.brain, state.writer, ...state.tasks].some(j => ['attention', 'unknown'].includes(j?.status))) return 'study';
   if (state.tasks.some(j => busy.includes(j.status))) return 'focus';
-  if (busy.includes(state.brain.status)) return 'study';
+  if (busy.includes(state.brain.status) || busy.includes(state.writer?.status)) return 'study';
   if (state.tasks.some(j => ['passed', 'accepted'].includes(j.status) && now - j.updated < poseInterval)) {
     return 'success';
   }

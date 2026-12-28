@@ -16,7 +16,7 @@ foreach ($framework in 'v2.0.50727','v3.5','v4.0.30319') {
     & $csc /nologo /codepage:65001 /target:winexe /platform:anycpu /optimize+ "/out:$output" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll @resources (Join-Path $plugin 'monitor\Monitor.cs')
     if ($LASTEXITCODE -ne 0) { throw "Failed to build $framework" }
     $hashes = @()
-    foreach ($pose in '0','1','2','3','old','stale','invalid') {
+    foreach ($pose in '0','1','2','3','old','stale','invalid','active','due','computer','badReason') {
         $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
         if ($pose -eq 'stale') { $stamp -= 90000 }
         $row = "GALAMA1|$stamp|2|4|1|3|6|0|0"
@@ -25,10 +25,14 @@ foreach ($framework in 'v2.0.50727','v3.5','v4.0.30319') {
             elseif ($pose -eq 'stale') { $row += '|1' }
             else { $row += "|$pose" }
         }
+        if ($pose -eq 'active') { $row = "GALAMA2|$stamp|2|4|1|3|6|0|0|1|4|1|1111111111" }
+        if ($pose -eq 'due') { $row = "GALAMA2|$stamp|0|0|0|0|2|0|0|0|1|5|1111111111" }
+        if ($pose -eq 'computer') { $row = "GALAMA2|$stamp|0|0|0|0|2|0|0|1|1|11|1111111111" }
+        if ($pose -eq 'badReason') { $row = "GALAMA2|$stamp|0|0|0|0|2|0|0|0|1|100|1111111111" }
         Set-Content -LiteralPath $sample -Value $row -Encoding Ascii
         $image = Join-Path $outDir "monitor-$framework-$pose.png"
         $p = Start-Process -WindowStyle Hidden -FilePath $output -Wait -PassThru -ArgumentList @('--render', ('"' + $sample + '"'), ('"' + $image + '"'))
-        $expected = if ($pose -in 'stale','invalid') { 3 } else { 0 }
+        $expected = if ($pose -in 'stale','invalid','badReason') { 3 } else { 0 }
         if ($p.ExitCode -ne $expected -or -not (Test-Path -LiteralPath $image)) {
             throw "Bad monitor status ($framework, $pose), exit $($p.ExitCode)"
         }

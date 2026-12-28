@@ -255,10 +255,10 @@ test('monitor is opt-in, contains only numeric status and is removed when disabl
   await draft();
   await assert.rejects(readFile(m.ledger.monitor), { code: 'ENOENT' });
   await action('settings', { ...m.state.settings, monitor: true });
-  assert.match(await readFile(m.ledger.monitor, 'utf8'), /^GALAMA1\|\d+(\|\d+){7}\|0\n$/);
+    assert.match(await readFile(m.ledger.monitor, 'utf8'), /^GALAMA2\|\d+(\|\d+){7}\|0\|0\|0\|\d{10}\n$/);
   await action('nextPortrait');
   assert.equal(m.snapshot().portrait, 'study');
-  assert.match(await readFile(m.ledger.monitor, 'utf8'), /\|1\n$/);
+    assert.match(await readFile(m.ledger.monitor, 'utf8'), /\|1\|0\|0\|\d{10}\n$/);
   await action('settings', { ...m.state.settings, monitor: false });
   await assert.rejects(readFile(m.ledger.monitor), { code: 'ENOENT' });
 });

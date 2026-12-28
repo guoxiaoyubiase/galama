@@ -34,6 +34,12 @@
     stop: 'M5 5h14v14H5Z',
     alert: 'M12 8v5M12 17h.01M12 3 2 21h20Z',
     filter: 'M4 5h16l-6 8v6l-4 2v-8Z',
+    bell: 'M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21a3 3 0 0 0 4 0',
+    clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+    pc: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4M8 21h8',
+    table: 'M4 4h16v16H4ZM4 9h16M4 14h16M10 9v11',
+    globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
+    pointer: 'M4 4l15 6-6 2 5 6-2 2-6-6-2 6Z',
   };
   function icon(id) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -177,7 +183,12 @@
     data = result;
     topic = data.topic.id;
     if (old?.topic.id !== topic) goal.value = drafts.get(topic) || '';
-    render(old?.topic.id !== topic || old?.topic.messages.length !== data.topic.messages.length);
+    const focus = data.focus && data.focus.token !== old?.focus?.token && data.focus.until > Date.now();
+    if (focus && !modal.open) tab = data.focus.tab === 'desk' ? 'desk' : 'chat';
+    render(focus || old?.topic.id !== topic || old?.topic.messages.length !== data.topic.messages.length ||
+      tab === 'desk' && old?.computer.version !== data.computer.version);
+    if (focus && data.focus.tab === 'activity' && !modal.open) activityDialog();
+    else if (activityOpen()) refreshActivity();
     document.body.dataset.ready = 'true';
   }
   async function change(action, args = {}, after) {
@@ -195,6 +206,7 @@
     }
   }
   function showDialog(heading, content, actions) {
+    delete modal.dataset.activity;
     const headingEl = el('h2', 'grow', heading);
     headingEl.id = 'dialog-title';
     const warning = div('alert');
@@ -229,11 +241,14 @@
     key || '', '选择 ZCode 项目');
   const ref = job => ({ id: job.id, version: job.version });
 
+  /* PANEL_FEATURES */
+
   function render(scroll) {
     const current = jobs(), lastY = main.scrollTop;
     const { counts, settings, brain } = data;
     showPortrait(data.portrait).catch(() => toast('插画加载失败，请刷新或重新安装插件。'));
     $('quick').replaceChildren(
+      bellButton(),
       mini(settings.paused ? 'play' : 'pause', settings.paused ? '恢复派发' : '暂停新派发',
         () => change('pause', { paused: !settings.paused })),
       mini('refresh', '刷新项目与会话', () => change('refresh')),
@@ -241,6 +256,7 @@
     $('tabs').replaceChildren(...[
       ['chat', '管家', 'chat', 0], ['tasks', '任务', 'list', current.length],
       ['delivery', '交付', 'box', current.filter(needsReview).length],
+      ['desk', '电脑', 'pc', data.computer.proposal ? 1 : 0],
     ].map(([id, caption, sym, count]) => {
       const b = btn(caption, () => switchTab(id), tab === id ? 'current' : '', sym);
       if (count) b.append(el('span', 'counter', String(count)));
@@ -256,29 +272,32 @@
     function alert(copy, button) {
       banner.append(div('alert', el('span', 'grow', copy), button));
     }
-    if (data.access === 'checking') alert('正在连接 ZCode…');
+    if (tab === 'desk') { /* The local tools also work without a project. */ }
+    else if (data.access === 'checking') alert('正在连接 ZCode…');
     else if (data.access === 'denied') alert('授权后才能规划、派发和跟进任务。', btn('授权', () => change('grant'), 'compact line'));
     else if (data.warning) alert(data.warning, btn('刷新', () => change('refresh'), 'compact'));
     else if (!data.projects.length) alert('请在 ZCode 打开本地项目后刷新，即可派发。', btn('刷新', () => change('refresh'), 'compact'));
-    if (settings.paused) alert('队列已暂停，已发出的会话继续运行。', btn('恢复', () => change('pause', { paused: false }), 'compact'));
-    if (counts.attention) alert('有 ' + counts.attention + ' 个会话需要你处理。', btn('查看', attentionDialog, 'compact'));
+    if (settings.paused && tab !== 'desk' && (!counts.waiting || tab !== 'chat'))
+      alert('队列已暂停，已发出的会话继续运行。', btn('恢复', () => change('pause', { paused: false }), 'compact'));
+    $('desktop-input').hidden = true;
     if (tab === 'chat') drawChat(current);
     else if (tab === 'tasks') drawTasks(current);
+    else if (tab === 'desk') drawComputer();
     else drawDelivery();
     $('composer').hidden = tab !== 'chat';
+    drawActivity();
     $('shortcuts').replaceChildren(
       btn('新建任务', () => editDraft(), 'compact', 'add'),
       btn('进度小结', () => confirm('汇总当前话题', '将最近 24 项任务的状态、摘要和项目名称交给管家会话总结，使用一次模型调用。',
         '生成小结', () => change('digest', { topic })), 'compact', 'note'),
       brain.canOpen && btn('主会话', () => openJob(brain), 'compact', 'open') || gap());
-    const send = btn('发送', sendGoal, 'solid', 'send');
-    send.disabled = data.access !== 'ready' || active(brain);
-    const model = data.models.find(m => m.id === settings.model)?.label || settings.model || '跟随 ZCode';
-    $('sendbar').replaceChildren(sub(active(brain) ? '管家 · ' + statuses[brain.status] : model), gap(), send);
+    sendBar();
     main.scrollTop = scroll ? (tab === 'chat' && data.topic.messages.length ? main.scrollHeight : 0) : lastY;
   }
   function sendGoal() {
     if (!goal.value.trim()) { goal.focus(); return; }
+    const local = localGoal();
+    if (local) return local.run();
     if (active(data.brain) || data.access !== 'ready') return;
     const original = goal.value;
     return change('plan', { topic, goal: original }, () => {
@@ -300,14 +319,19 @@
       };
       const art = btn('', nextPortrait, 'illustration art-switch', null, '换一张小狐娘插画');
       main.append(div('intro', art, el('h1', '', '今天想完成什么？'),
-        el('p', '', '我会把目标拆成任务草稿。你确认项目和要求后，我再派发、跟进和检查交付。'),
-        div('column suggestions', suggest('审查最近的改动', 'branch', '请规划一次代码审查，检查最近的改动和潜在回归。只做分析，不修改文件。'),
+        el('p', '', '我会跟进任务，遇到需要你决定的事就提醒你。也可以让我做表格、写文档。'),
+        div('suggestions', suggest('设个提醒', 'clock', '15分钟后提醒我核对安装包签名'),
+          suggest('做张表格', 'table', 'Excel：项目|状态\n安装测试|已完成\n签名复核|待确认'),
+          suggest('审查最近的改动', 'branch', '请规划一次代码审查，检查最近的改动和潜在回归。只做分析，不修改文件。'),
           suggest('补齐安装文档', 'note', '请梳理项目的安装和运行步骤，补齐 README.md 中的安装与验证说明。'))));
     }
     for (const item of messages) {
       const node = div('msg' + (item.role === 'user' ? ' me' : ''));
       if (item.role !== 'user') node.append(div('byline', div('portrait'), el('strong', '', '小狐娘'), date(item.at)));
-      if (item.role === 'report') {
+      if (item.role === 'document') {
+        const file = data.computer.files.find(f => f.name === item.body);
+        node.append(file ? fileCard(file) : div('small', '已创建本地文档 · ' + item.body));
+      } else if (item.role === 'report') {
         const job = current.find(t => t.id === item.task);
         node.append(div('card column', div('pre small', item.body), job && div('row', tag(job), gap(),
           btn('查看任务', () => detail(job), 'soft compact', 'arrow'))));
@@ -343,11 +367,6 @@
       confirm('确认已在 ZCode 中核对', '只在确认原会话已经结束后解除跟踪。这会释放并发名额，无法替你中断原会话。',
         '已核对，解除跟踪', () => change('release', { ...ref(job), confirm: true }), true), 'danger compact'));
     return actions;
-  }
-  function attentionDialog() {
-    const list = [data.brain, ...data.tasks].filter(j => ['attention', 'unknown'].includes(j.status));
-    showDialog('需要你处理', list.map(job => div('item column', div('row', title(job.title || '管家主会话'), gap(), tag(job)),
-      sub(job.note), div('row wrap', jobActions(job)))), [btn('关闭', () => modal.close())]);
   }
   function drawTasks(list) {
     const drafts = list.filter(j => j.status === 'draft');
@@ -454,10 +473,18 @@
     const model = select(models, s.model, '选择模型');
     const portrait = portraitPicker(s.portrait);
     const paused = check('暂停新的派发，继续跟踪已发出的会话', s.paused);
-    const notify = check('需要处理或验收时发送系统通知', s.notify);
+    const notify = check('用系统通知提醒我，仅显示汇总数量', s.notify);
+    const cadence = select([0, 5, 15, 30, 60, 120].map(n => [n, n ? n + ' 分钟' : '关闭追加跟进']),
+      s.cadence, '主动跟进间隔');
+    const start = field(s.quietStart, 5), end = field(s.quietEnd, 5);
+    start.type = end.type = 'time';
+    const follow = el('details', 'follow-settings', el('summary', '', '主动跟进与免打扰'),
+      label('主动跟进间隔', cadence, '长时间执行或排队时提示一次。审批和验收仍未处理时再提醒一次。'),
+      div('row', label('免打扰开始', start), label('免打扰结束', end)),
+      sub('按本机时间暂停系统通知，动态仍会更新。同时留空可取消。'));
     const monitor = check('生成桌面悬浮窗状态文件', s.monitor);
     const info = div('column monitor-info',
-      div('note', '悬浮窗只读取计数、暂停状态、形象编号和更新时间。保存后手动运行启动文件，关闭小窗即可退出。'),
+      div('note', '悬浮窗显示汇总状态。可请求打开动态或电脑面板，不会批准操作。保存后手动运行启动文件，关闭小窗即可退出。'),
       data.monitorPath && label('状态文件', copyPath(data.monitorPath)),
       data.launcherPath && label('悬浮窗启动文件', copyPath(data.launcherPath)));
     info.hidden = !monitor.input.checked;
@@ -466,7 +493,7 @@
       portrait,
       label('模型', model, '应用于下一轮规划及新派发的任务。返工沿用原模型。'),
       label('项目并发数', parallel, '同一项目按顺序执行。管家主会话独立运行。'),
-      paused.view, notify.view, monitor.view, info,
+      paused.view, notify.view, follow, monitor.view, info,
     ];
     content.push(div('row wrap', btn('请求权限', () => change('grant'), 'compact line'),
       data.brain.canOpen && btn('打开主会话', () => openJob(data.brain), 'compact line'),
@@ -475,6 +502,7 @@
       div('sub', '小狐娘 {{VERSION}} · 社区插件。GLM 娘角色原案来自 B 站 ZipZipPipe，插画由 GPT Image 生成。'));
     showDialog('设置', content, [cancel(), btn('保存', () => change('settings', {
       parallel: Number(parallel.value), model: model.value, paused: paused.input.checked,
+      cadence: Number(cadence.value), quietStart: start.value, quietEnd: end.value,
       notify: notify.input.checked, monitor: monitor.input.checked, portrait: portrait.querySelector(':checked').value,
     }, () => toast('设置已保存')), 'solid')]);
   }
@@ -580,8 +608,8 @@
     return btn('移除', () => confirm('移除任务记录', '仅移除小狐娘里的这项记录。ZCode 会话和项目文件均保留。', '移除',
       () => change('remove', ref(job)), true), 'compact danger');
   }
-  function reviseDialog(job) {
-    const feedback = field('', 1800, 4, '还需修改什么？请描述预期结果。');
+  function reviseDialog(job, initial = '') {
+    const feedback = field(initial, 1800, 4, '还需修改什么？请描述预期结果。');
     const content = [label('返工要求', feedback, '将再次调用模型。原有检查会保留，文字描述需你自行核对。')];
     const paths = [...new Set(job.checks.map(check => check.file))];
     const include = check('新增“必须包含”检查', false);
@@ -658,6 +686,7 @@
     showDialog('任务详情', sections, actions);
   }
   goal.addEventListener('input', () => {
+    if (data) sendBar();
     goal.style.height = 'auto';
     goal.style.height = Math.min(goal.scrollHeight + 2, 145) + 'px';
     drafts.set(topic, goal.value);
@@ -680,11 +709,12 @@
   };
   let pushEnabled = false;
   let pendingUpdate;
+  const canUpdate = () => initialized && !document.hidden && !changing && (!modal.open || activityOpen()) &&
+    document.activeElement?.tagName !== 'SELECT';
   function refreshVisible() {
     clearTimeout(pendingUpdate);
     pendingUpdate = setTimeout(() => {
-      if (initialized && !document.hidden && !modal.open && !changing &&
-          document.activeElement?.tagName !== 'SELECT') update().catch(showError);
+      if (canUpdate()) update().catch(showError);
     }, 75);
   }
   async function subscribe() {
@@ -709,14 +739,13 @@
   }
   init().catch(showError);
   async function poll() {
-    if (initialized && !document.hidden && !modal.open && !changing &&
-        document.activeElement?.tagName !== 'SELECT') {
+    if (canUpdate()) {
       try { await update(); } catch (e) { showError(e); }
     }
     setTimeout(poll, pushEnabled ? 12000 : data?.counts.active || data?.access === 'checking' ? 1550 : 3200);
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && initialized && !modal.open && !changing) update().catch(showError);
+    if (canUpdate()) update().catch(showError);
   });
   modal.addEventListener('close', refreshVisible);
   document.addEventListener('focusout', e => { if (e.target.tagName === 'SELECT') refreshVisible(); });

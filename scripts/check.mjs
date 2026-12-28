@@ -57,6 +57,7 @@ for (const pose of poses) {
 assert.ok(Buffer.byteLength(html) < 16 * 1024 * 1024);
 assert.ok(!/<script[^>]+src=|<iframe|https?:\/\/(?!www\.w3\.org)/i.test(html), 'No external assets');
 new Script(await source('ui/view.js'));
+new Script(html.split('<script>')[1].split('</script>')[0]);
 const vendor = 'plugins/galama/vendor/minimax/done-checks.';
 const ts = await source(vendor + 'ts');
 assert.equal(createHash('sha256').update(ts).digest('hex'),

@@ -1,7 +1,7 @@
 {
   "name": "galama",
-  "version": "0.1.1",
-  "description": "小狐娘 · ZCode 任务管家，负责跨项目规划、并行派发、交付检查和返工跟进。",
+  "version": "0.2.0",
+  "description": "小狐娘 · 文字操作电脑、主动提醒、跨项目派发和验收。面向 ZCode Win7 社区版，Win7 支持为实验性。",
   "license": "Apache-2.0",
   "homepage": "https://github.com/guoxiaoyubiase/galama",
   "extension": {

@@ -38,10 +38,12 @@ try {
   await mkdir('dist/qa', { recursive: true });
   const snap = async name => {
     const overflows = await page.evaluate(() => {
-      return [...document.querySelectorAll('#app,main,nav,#composer,dialog[open],.panel-body')].filter(
+      return [...document.querySelectorAll('#app,main,nav,#composer,#rail,#stage,#desktop-input,dialog[open],.panel-body')].filter(
         node => node.scrollWidth - node.clientWidth > 2).map(node => node.id || node.className);
     });
     assert.deepEqual(overflows, [], name + ' overflow ' + overflows);
+    assert.doesNotMatch(await page.locator('body').innerText(), /(^|\s)(undefined|null|true|false|NaN)(?=\s|$)/,
+      'invalid UI value at ' + name);
     await page.screenshot({ path: 'dist/qa/' + name + '.png' });
   };
   const button = (name, root = page) => root.getByRole('button', { name, exact: true });
@@ -80,7 +82,26 @@ try {
   }
   await page.setViewportSize({ width: 300, height: 582 });
   await snap('narrow');
+  for (const item of await page.locator('.suggest span').all()) {
+    assert.ok(await item.evaluate(node => node.offsetHeight < 27), 'each shortcut label fits one line at 300px');
+  }
   await page.setViewportSize({ width: 404, height: 802 });
+  await button('设个提醒').click();
+  await button('设提醒').click();
+  assert.equal(await modal.getByLabel('提醒内容').inputValue(), '核对安装包签名');
+  await button('取消', modal).click();
+  await button('做张表格').click();
+  await button('本机预览').click();
+  await page.locator('table').getByText('签名复核').waitFor();
+  await button('放弃').click();
+  await button('管家').click();
+  for (const example of ['用记事本写下：个人记录', '搜索：周末天气']) {
+    await page.locator('#goal').fill(example);
+    await button('本机预览').click();
+    await button('放弃').click();
+    await button('管家').click();
+  }
+  assert.equal(f.calls.length, 0);
   await button('补齐安装文档').click();
   await button('发送').click();
   await page.waitForFunction(() => !document.body.hasAttribute('aria-busy'));
@@ -103,11 +124,17 @@ try {
   await page.getByText('进行中', { exact: true }).first().waitFor();
   assert.equal(f.calls.length, 3);
   await waitPortrait('focus');
+  await button('管家').click();
+  await page.locator('#nudge').getByText('正在跟进 2 项').waitFor();
+  await page.locator('#nudge .inflight').click();
+  await modal.getByText('正在跟进', { exact: true }).waitFor();
+  await button('关闭', modal).click();
+  await page.locator('nav button').nth(1).click();
   await writeFile(join(f.dataPath, 'p0', 'README.md'), '# 安装\n');
   for (const [index, item] of f.calls.entries()) {
     if (!index) continue;
     if (item.project.projectId === 'p0') {
-      f.finish(index, { complete: true, summary: '补充安装步骤 <img onerror=alert(1)>', files: ['README.md'] });
+      f.finish(index, { complete: true, summary: '已补充安装步骤，并核对安装标题。', files: ['README.md'] });
     } else {
       f.ops.get(item.operation.commandId).status = 'needs_attention';
     }
@@ -115,6 +142,25 @@ try {
   await refresh();
   await page.getByText('检查通过', { exact: true }).first().waitFor();
   await snap('work');
+  await button('管家').click();
+  await page.mouse.move(2, 2);
+  await snap('nudge');
+  await button('查看动态').click();
+  await modal.getByText('ZCode 等你审批', { exact: true }).waitFor();
+  await snap('activity');
+  await button('进度表预览', modal).click();
+  await page.locator('table').getByText('核对桌面端启动流程').waitFor();
+  await snap('progress-sheet');
+  await button('放弃').click();
+  await page.locator('#desktop-input').waitFor();
+  await page.setViewportSize({ width: 300, height: 582 });
+  await snap('desk-narrow');
+  await button('管家').click();
+  await snap('nudge-narrow');
+  await page.setViewportSize({ width: 920, height: 790 });
+  await page.locator('#rail').waitFor();
+  await snap('activity-wide');
+  await page.locator('nav button').nth(1).click();
   await page.evaluate(() => { window.zcode.theme = 'dark'; window.zcode.listener(); });
   await page.setViewportSize({ width: 700, height: 540 });
   await snap('dark');
@@ -140,9 +186,23 @@ try {
   await page.getByText('检查通过', { exact: true }).first().waitFor();
   await button('查看验收').click();
   await modal.getByText(/包含.*核对签名/).first().waitFor();
+  await writeFile(join(f.dataPath, 'p0', 'README.md'), '# 安装\n');
+  await button('重新检查', modal).click();
+  await modal.getByText('需修改', { exact: true }).first().waitFor();
+  await button('关闭', modal).click();
+  await button('查看动态').click();
+  await button('拟好返工要求', modal).click();
+  assert.match(await modal.getByLabel('返工要求').inputValue(), /第 2 条.*核对签名/);
+  await snap('follow-revision');
+  await button('取消', modal).click();
+  assert.equal(f.calls.length, 4);
+  await writeFile(join(f.dataPath, 'p0', 'README.md'), '# 安装\n- 核对签名\n');
+  await button('查看验收').click();
+  await button('重新检查', modal).click();
+  await modal.getByText('检查通过', { exact: true }).first().waitFor();
   await button('验收', modal).click();
   await button('确认验收', modal).click();
-  await page.getByText('已验收', { exact: true }).waitFor();
+  await page.locator('#main').getByText('已验收', { exact: true }).waitFor();
   await page.locator('nav button').nth(1).click();
   await button('新建任务').click();
   await modal.getByLabel('任务标题').fill('手动任务');
@@ -197,8 +257,90 @@ try {
   await button('保存', modal).click();
   await modal.waitFor({ state: 'hidden' });
   await waitPortrait('study');
+  await page.evaluate(() => { window.zcode.theme = 'light'; window.zcode.listener(); });
+  await page.locator('#goal').fill('15分钟后提醒我核对安装包签名');
+  await page.locator('#goal').press('Control+Enter');
+  await modal.getByText('提醒内容', { exact: true }).waitFor();
+  assert.equal(await modal.getByLabel('提醒内容').inputValue(), '核对安装包签名');
+  await snap('reminder');
+  await button('保存提醒', modal).click();
+  await button('查看动态').click();
+  await modal.getByText('核对安装包签名', { exact: true }).waitFor();
+  const tool = f.ctx.view.tools;
+  const activeTopic = (await tool.snapshot.run({})).topic.id;
+  const quick = await tool.change.run({ action: 'remind', title: '在动态里等提醒', at: Date.now() + 900, topic: activeTopic });
+  assert.ok(quick.ok, quick.error);
+  await modal.getByText('提醒到时间了', { exact: true }).waitFor();
+  await button('完成提醒', modal).click();
+  await modal.waitFor({ state: 'hidden' });
+  await button('查看动态').click();
+  assert.equal(await modal.getByText('在动态里等提醒').count(), 0);
+  await modal.getByText('核对安装包签名', { exact: true }).waitFor();
+  await button('15 分钟后', modal).click();
+  await modal.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !document.body.hasAttribute('aria-busy'));
+  assert.equal(await page.locator('#nudge .nudge').count(), 0);
+  await page.locator('#goal').fill('电脑：记事本写下：发布清单 <img onerror=alert(1)>');
+  await button('本机预览').click();
+  await page.locator('.doc-body').getByText('发布清单').waitFor();
+  assert.equal(await page.locator('img').count(), 0);
+  await button('修改').click();
+  await modal.getByLabel('内容', { exact: true }).fill('发布清单\n版本号 · 签名');
+  await button('更新预览', modal).click();
+  await page.locator('.doc-body').getByText(/版本号/).waitFor();
+  await button('确认新建').click();
+  await page.locator('.local-file').waitFor();
+  await button('制作表格').click();
+  await page.locator('#instruction').press('Control+Enter');
+  await page.locator('table').getByText('小林').waitFor();
+  await page.locator('#toast').evaluate(n => { n.hidden = true; });
+  await page.mouse.move(2, 2);
+  await snap('desktop-preview');
+  await page.setViewportSize({ width: 300, height: 582 });
+  await snap('desk-table-small');
+  await button('放弃').click();
+  await page.locator('#instruction').fill('打开 https://example.org/');
+  await page.locator('#instruction').press('Control+Enter');
+  await button('确认访问').click();
+  await modal.getByText('https://example.org/', { exact: true }).waitFor();
+  await button('取消', modal).click();
+  await button('放弃').click();
+  await page.locator('#instruction').fill('请整理一份发布说明。');
+  await page.setViewportSize({ width: 404, height: 802 });
+  await button('模型规划').click();
+  await snap('writer');
+  await button('生成预览', modal).click();
+  await page.locator('#main').getByText('进行中', { exact: true }).waitFor();
+  assert.equal(f.calls.length, 5);
+  f.finish(4, { text: '发布说明\n第一轮验收完成。' });
+  await refresh();
+  await page.locator('.doc-body').getByText(/第一轮验收/).waitFor();
+  await button('确认新建').click();
+  await page.locator('.local-file').nth(1).waitFor();
+  await button('管家').click();
+  await page.locator('#main .local-file').nth(1).waitFor();
+  await snap('desk-chat');
+  await button('电脑').click();
+  await button('选取控件').click();
+  await snap('choose-control');
+  await button('取消', modal).click();
+  await button('试试连续操作').click();
+  await page.locator('#instruction').press('Control+Enter');
+  await page.getByText('第 1 步，共 2 步').waitFor();
+  await button('确认新建').click();
+  await button('下一步预览').waitFor();
+  assert.equal(await button('确认新建').count(), 0);
+  await snap('between-steps');
+  await button('下一步预览').click();
+  await page.getByText('第 2 步，共 2 步').waitFor();
+  await page.mouse.move(1, 1);
+  await snap('sequence');
+  await button('取消剩余').click();
+  await page.locator('#instruction').waitFor();
+  assert.equal(await page.locator('#main .local-file').count(), 3);
+  assert.equal(f.calls.length, 5);
   assert.deepEqual(errors, []);
-  console.log('galama UI: four portraits, stable layout, planning, dispatch, delivery, review, editing, settings, topics, light/dark, narrow/wide OK');
+  console.log('galama UI: portraits, planning, dispatch, delivery, review, settings, reminders, activity, office previews, cancellation and writer, light/dark, narrow/wide OK');
 } catch (e) {
   const page = browser.contexts()[0]?.pages()[0];
   if (page) {

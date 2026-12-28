@@ -16,14 +16,26 @@
     <nav aria-label="主导航" id="tabs"></nav>
     <div id="context" class="row"></div>
     <div id="banner" role="status"></div>
-    <main id="main" tabindex="-1"><div class="empty">正在连接 ZCode…</div></main>
-    <footer id="composer" hidden>
-      <div id="shortcuts" class="row"></div>
-      <div class="box">
-        <textarea id="goal" maxlength="4000" rows="2" aria-label="目标或消息" placeholder="告诉小狐娘你想完成什么…"></textarea>
-        <div class="row" id="sendbar"></div>
-      </div>
-    </footer>
+    <div id="stage">
+      <section id="workspace">
+        <main id="main" tabindex="-1"><div class="empty">正在连接 ZCode…</div></main>
+        <footer id="composer" hidden>
+          <div id="nudge" aria-live="polite"></div>
+          <div id="shortcuts" class="row"></div>
+          <div class="box">
+            <textarea id="goal" maxlength="4000" rows="2" aria-label="目标或消息" placeholder="告诉小狐娘你想完成什么…"></textarea>
+            <div class="row" id="sendbar"></div>
+          </div>
+        </footer>
+        <footer id="desktop-input" hidden>
+          <div class="box">
+            <textarea id="instruction" rows="3" maxlength="12000" aria-label="电脑操作指令" placeholder="例如，记事本写下：周五检查发布清单"></textarea>
+            <div class="row" id="desk-actions"></div>
+          </div>
+        </footer>
+      </section>
+      <aside id="rail" aria-label="管家动态" hidden></aside>
+    </div>
   </div>
   <dialog id="modal" aria-labelledby="dialog-title"></dialog>
   <div id="toast" role="status" hidden></div>

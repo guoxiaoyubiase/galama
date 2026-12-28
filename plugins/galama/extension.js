@@ -2,9 +2,11 @@
 // galama replaces the probe tools with a persistent coordinator and a work queue.
 // See NOTICE.md for provenance and the scope of the adaptation.
 import { readFile } from 'node:fs/promises';
+import { watch } from 'node:fs';
 import { Manager } from './lib/manager.js';
 import { poses } from './lib/portraits.js';
 import { busy } from './lib/ledger.js';
+import { nextDelay } from './lib/activity.js';
 import { safeError } from './lib/spec.js';
 
 let active;
@@ -20,8 +22,27 @@ export async function activate(ctx) {
   }
 
   let timer;
+  let watchDir, panelTimer;
   let lastMonitor = Date.now();
   let nextRefresh = 0;
+
+  function watchMonitor() {
+    if (!manager.state?.settings.monitor || manager.closed) {
+      watchDir?.close();
+      watchDir = null;
+      clearTimeout(panelTimer);
+      return;
+    }
+    if (watchDir) return;
+    try {
+      watchDir = watch(manager.ledger.dir, { persistent: false }, (_, name) => {
+        if (name !== 'panel-request.txt' || manager.closed) return;
+        clearTimeout(panelTimer);
+        panelTimer = setTimeout(() => manager.serial(() => manager.openPanelRequest()).catch(() => {}), 100);
+      });
+      watchDir.on('error', () => { watchDir?.close(); watchDir = null; });
+    } catch { /* The scheduler also checks for requests. */ }
+  }
 
   function schedule(delay) {
     if (manager.closed || startupError || manager.ledger.failure) return;
@@ -32,6 +53,7 @@ export async function activate(ctx) {
           nextRefresh = Date.now() + 15_000;
           await manager.refresh();
         }
+        await manager.openPanelRequest();
         await manager.tick();
         if (manager.state.settings.monitor && Date.now() - lastMonitor >= 15_000) {
           await manager.syncMonitor();
@@ -41,8 +63,8 @@ export async function activate(ctx) {
         if (!manager.closed) ctx.log.warn('galama could not finish a scheduler tick.');
       }).finally(() => {
         const state = manager.state;
-        const working = busy(state.brain) || state.tasks.some(t => busy(t) || t.status === 'queued');
-        schedule(working && manager.access === 'ready' ? 3000 : 8000);
+        const working = busy(state.brain) || busy(state.writer) || state.tasks.some(t => busy(t) || t.status === 'queued');
+        schedule(nextDelay(state, working && manager.access === 'ready' ? 3000 : 8000, Date.now()));
       });
     }, delay);
     timer.unref?.();
@@ -70,6 +92,7 @@ export async function activate(ctx) {
     read: () => readFile(new URL('./art/' + name + '.png', import.meta.url), 'base64'),
   }]));
   manager.onUpdate = () => {
+    watchMonitor();
     for (const instance of instances) {
       try { instance.notify(stateUri); } catch { instances.delete(instance); }
     }
@@ -103,13 +126,16 @@ export async function activate(ctx) {
   active = {
     async dispose() {
       manager.closed = true;
+      watchMonitor();
       instances.clear();
       clearTimeout(timer);
       view.dispose();
       await manager.pending;
+      await manager.computer.dispose();
     },
   };
   if (!startupError) {
+    watchMonitor();
     manager.refreshModels();
     schedule(30);
   }

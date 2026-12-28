@@ -111,7 +111,8 @@ button.illustration:hover:not(:disabled) {background-color:transparent}
 .art-switch:hover {filter:brightness(1.06)}
 .art-switch.logo:hover {box-shadow:0 0 0 2px var(--line)}
 .intro p {max-width:330px; margin:7px auto 19px; font-size:13px; line-height:1.75; color:var(--quiet); text-wrap:balance}
-.suggest {width:100%; padding:10px 13px; text-align:left; border-radius:12px; font-size:13px; box-shadow:var(--shade)}
+.suggestions {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px}
+.suggest {width:100%; padding:10px 11px; text-align:left; border-radius:12px; font-size:13px; box-shadow:var(--shade)}
 .suggest svg {color:var(--accent)}
 .suggest svg:last-child {color:var(--quiet); width:14px}
 .empty {padding:50px 12px 16px; text-align:center; color:var(--quiet); font-size:13px}
@@ -192,12 +193,89 @@ details p {margin-top:7px}
 .file + .file {border-top:1px solid var(--line)}
 .file-name {font-family:Consolas,"Microsoft YaHei UI",monospace; color:var(--deep); word-break:break-all}
 #toast {position:fixed; z-index:5; bottom:17px; left:50%; transform:translateX(-50%); width:max-content; max-width:91vw; background:#252c48; color:white; padding:9px 15px; border-radius:10px; font-size:13px; box-shadow:0 6px 18px #0002}
+/* One reading column in the sidebar. Keep the activity rail outside the
+   conversation scroll container on desktop. */
+#stage {flex:1; display:flex; min-height:0}
+#workspace {flex:1; display:flex; flex-direction:column; min-width:0; min-height:0}
+#rail {display:none; width:300px; flex:none; overflow:auto; border-left:1px solid var(--line); padding:9px 16px 20px;
+  flex-direction:column; gap:13px; scrollbar-width:thin; scrollbar-color:var(--line) transparent}
+#rail > * {flex:none}
+#quick button.ringing {position:relative; color:var(--accent); background:var(--tint)}
+.bubble {position:absolute; top:-6px; right:-4px; background:#c04b52; border:1.5px solid var(--paper); color:white;
+  padding:0 4px; border-radius:10px; font:600 10px/15px 'Segoe UI',sans-serif}
+.nudge {background:var(--tint); padding:4px 6px; gap:2px; margin-bottom:5px; border-radius:11px; color:var(--deep)}
+.inflight {width:100%; font-size:12px; color:var(--deep); margin-bottom:4px; padding:5px 8px; background:var(--faint)}
+.inflight svg {width:15px; height:15px}
+.peek {justify-content:flex-start; padding:3px 5px; gap:8px; font-size:12px; font-weight:400}
+.peek .column {gap:0}
+.ellipsis {white-space:nowrap; overflow:hidden; text-overflow:ellipsis; color:var(--quiet)}
+.follow-settings > *:not(summary) {margin-top:7px}
+.follow-settings .row > label {flex:1}
+.follow-settings > .sub {display:block}
+.totals {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:var(--faint); border-radius:12px; padding:9px 0}
+.totals > div {display:grid; text-align:center; gap:0}
+.totals b {font-size:18px; font-weight:630; font-variant-numeric:tabular-nums; line-height:1.45}
+.totals > div + div {border-left:1px solid var(--line)}
+.follow-card {border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:11px;
+  padding:10px 12px; background:var(--surface); gap:4px}
+.follow-card .reason {font-size:12px; font-weight:600; color:var(--accent)}
+.follow-card:is(.attention,.failed,.changes,.unknown,.offline) {border-left-color:var(--wait)}
+.follow-card:is(.attention,.failed,.changes,.unknown,.offline) .reason {color:var(--wait)}
+.follow-card > .row:last-child,.snoozed {margin-top:5px}
+.timeline-row {width:100%; min-width:0; padding:8px 1px; gap:10px; align-items:flex-start; border-radius:7px}
+.timeline-row+.timeline-row {border-top:1px solid var(--line)}
+.timeline-row h3 {font-weight:500; font-size:13px}
+.timeline-row .column,.brief {gap:2px}
+.timeline-row .tag {margin-top:1px}
+.calm svg,.local-file svg {color:var(--accent)}
+#desktop-input {flex:none; padding:6px var(--pad) 14px}
+#instruction {resize:none; min-height:50px; max-height:20vh; background:none; border:0; padding:2px; outline:none}
+#desk-actions {margin-top:6px}
+.desk-intro {padding:5px 0 14px; gap:12px}
+.desk-intro .row {align-items:flex-start}
+.desk-message {padding:10px 12px; margin-bottom:12px; border-radius:10px; background:var(--tint); color:var(--deep)}
+.examples {display:grid; grid-template-columns:1fr 1fr; gap:8px}
+.examples button {padding:12px; gap:9px; justify-content:flex-start}
+.examples svg {color:var(--accent)}
+.local-file details {margin-top:7px}
+.local-file summary {font-size:12px; color:var(--quiet); overflow-wrap:anywhere}
+.local-file label {margin-top:8px}
+.recent {margin:13px 0 9px}
+.proposal {gap:12px}
+.steps {gap:5px}
+.step {font-size:12px; border-radius:6px; padding:3px 6px; background:var(--faint); color:var(--quiet)}
+.step.current {background:var(--tint); color:var(--deep); font-weight:600}
+.destination summary {font-size:12px}
+.destination label {margin-top:7px}
+.target {background:var(--faint); border-radius:10px; padding:10px; gap:4px}
+.target .sub {word-break:break-all}
+.doc-body {padding:14px; font-size:14px; background:var(--paper); line-height:1.8; border-radius:8px; max-height:40vh; overflow:auto}
+.sheet {max-height:40vh; overflow:auto; border:1px solid var(--line); border-radius:8px; font-size:13px}
+.sheet table {width:100%; border-spacing:0; text-align:left}
+.sheet td,.sheet th {padding:7px 10px; white-space:pre; border-bottom:1px solid var(--line)}
+.sheet tr:last-child td {border-bottom:0}
+.sheet th {position:sticky; top:0; background:var(--tint); color:var(--deep); font-weight:600}
+.sheet tr:nth-child(odd) {background:var(--faint)}
+@media (min-width:760px) {
+  #rail {display:flex}
+  #stage:has(#rail:not([hidden])) #nudge {display:none}
+}
+@media (max-width:435px) {
+  nav {justify-content:space-between; gap:5px}
+  nav button {white-space:nowrap; font-size:13px; padding-left:0; padding-right:0; gap:3px}
+  nav .counter {padding:1px 4px}
+}
+@media (max-width:375px) {
+  nav svg {display:none}
+  .nudge .peek > svg {display:none}
+  .suggest svg:last-child {display:none}
+  .suggest {padding:8px; font-size:12px}
+}
 @media (min-width:620px) {
   header {padding-top:18px}
   #main {padding-top:16px}
   .intro {padding-top:clamp(8px,4vh,44px)}
-  .suggestions {display:flex; flex-direction:row; gap:11px}
-  .suggestions .suggest {flex:1}
+  .suggestions {gap:11px}
   .grid {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:stretch; gap:12px}
   .grid>.empty {grid-column:1/-1}
   .grid .card {margin:0}
@@ -251,14 +329,26 @@ details p {margin-top:7px}
     <nav aria-label="主导航" id="tabs"></nav>
     <div id="context" class="row"></div>
     <div id="banner" role="status"></div>
-    <main id="main" tabindex="-1"><div class="empty">正在连接 ZCode…</div></main>
-    <footer id="composer" hidden>
-      <div id="shortcuts" class="row"></div>
-      <div class="box">
-        <textarea id="goal" maxlength="4000" rows="2" aria-label="目标或消息" placeholder="告诉小狐娘你想完成什么…"></textarea>
-        <div class="row" id="sendbar"></div>
-      </div>
-    </footer>
+    <div id="stage">
+      <section id="workspace">
+        <main id="main" tabindex="-1"><div class="empty">正在连接 ZCode…</div></main>
+        <footer id="composer" hidden>
+          <div id="nudge" aria-live="polite"></div>
+          <div id="shortcuts" class="row"></div>
+          <div class="box">
+            <textarea id="goal" maxlength="4000" rows="2" aria-label="目标或消息" placeholder="告诉小狐娘你想完成什么…"></textarea>
+            <div class="row" id="sendbar"></div>
+          </div>
+        </footer>
+        <footer id="desktop-input" hidden>
+          <div class="box">
+            <textarea id="instruction" rows="3" maxlength="12000" aria-label="电脑操作指令" placeholder="例如，记事本写下：周五检查发布清单"></textarea>
+            <div class="row" id="desk-actions"></div>
+          </div>
+        </footer>
+      </section>
+      <aside id="rail" aria-label="管家动态" hidden></aside>
+    </div>
   </div>
   <dialog id="modal" aria-labelledby="dialog-title"></dialog>
   <div id="toast" role="status" hidden></div>
@@ -298,6 +388,12 @@ details p {margin-top:7px}
     stop: 'M5 5h14v14H5Z',
     alert: 'M12 8v5M12 17h.01M12 3 2 21h20Z',
     filter: 'M4 5h16l-6 8v6l-4 2v-8Z',
+    bell: 'M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9ZM10 21a3 3 0 0 0 4 0',
+    clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+    pc: 'M5 4h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM12 17v4M8 21h8',
+    table: 'M4 4h16v16H4ZM4 9h16M4 14h16M10 9v11',
+    globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z',
+    pointer: 'M4 4l15 6-6 2 5 6-2 2-6-6-2 6Z',
   };
   function icon(id) {
     const ns = 'http://www.w3.org/2000/svg';
@@ -441,7 +537,12 @@ details p {margin-top:7px}
     data = result;
     topic = data.topic.id;
     if (old?.topic.id !== topic) goal.value = drafts.get(topic) || '';
-    render(old?.topic.id !== topic || old?.topic.messages.length !== data.topic.messages.length);
+    const focus = data.focus && data.focus.token !== old?.focus?.token && data.focus.until > Date.now();
+    if (focus && !modal.open) tab = data.focus.tab === 'desk' ? 'desk' : 'chat';
+    render(focus || old?.topic.id !== topic || old?.topic.messages.length !== data.topic.messages.length ||
+      tab === 'desk' && old?.computer.version !== data.computer.version);
+    if (focus && data.focus.tab === 'activity' && !modal.open) activityDialog();
+    else if (activityOpen()) refreshActivity();
     document.body.dataset.ready = 'true';
   }
   async function change(action, args = {}, after) {
@@ -459,6 +560,7 @@ details p {margin-top:7px}
     }
   }
   function showDialog(heading, content, actions) {
+    delete modal.dataset.activity;
     const headingEl = el('h2', 'grow', heading);
     headingEl.id = 'dialog-title';
     const warning = div('alert');
@@ -493,11 +595,488 @@ details p {margin-top:7px}
     key || '', '选择 ZCode 项目');
   const ref = job => ({ id: job.id, version: job.version });
 
+    // Included inside the view closure. No activity or reminder runs a model.
+  function bellButton() {
+    const button = mini('bell', '查看动态', activityDialog);
+    const count = data.feed.active.length;
+    if (count) {
+      button.classList.add('ringing');
+      button.append(el('span', 'bubble', count > 99 ? '99+' : String(count)));
+      button.title = '动态 · ' + count + ' 项待跟进';
+    }
+    return button;
+  }
+
+  function localGoal() {
+    const value = goal.value.trim();
+    const timed = /^(?:请)?(\d{1,4})\s*(分钟|小时)后提醒我[，,：:\s]*(.+)$/u.exec(value);
+    if (timed && Number(timed[1]) > 0) {
+      return { name: '设提醒', run: () => reminderDialog(timed[3], Number(timed[1]) *
+        (timed[2] === '小时' ? 60 : 1), goal.value) };
+    }
+    if (/^(?:打开|查看)?(?:管家动态|我的提醒|当前进度)$/.test(value)) {
+      return { name: '查看', run: activityDialog };
+    }
+    if (/^(?:电脑[：:]|(?:用)?(?:记事本|笔记|便签|Word|Excel|表格)(?:写下|写入|填写)?[：:]|(?:用浏览器)?打开\s*https?:\/\/|(?:浏览器)?搜索[：:])/i.test(value)) {
+      return { name: '本机预览', run: () => {
+        if (data.computer.proposal || data.computer.pick || active(data.writer)) {
+          switchTab('desk');
+          toast('请先处理当前电脑操作。原指令仍保留在管家输入框。');
+          return;
+        }
+        const original = goal.value;
+        const request = original.trimStart().replace(/^电脑[：:]\s*/, '');
+        if (!request) { switchTab('desk'); return; }
+        return previewCommand(request, () => {
+          clearGoal(original);
+          instruction.value = request;
+          tab = 'desk';
+        });
+      } };
+    }
+    return null;
+  }
+  function clearGoal(original) {
+    if (goal.value !== original) return;
+    goal.value = '';
+    goal.style.height = '';
+    drafts.delete(topic);
+    sendBar();
+  }
+  function sendBar() {
+    const local = localGoal();
+    const send = btn(local?.name || '发送', sendGoal, 'solid', local ? 'arrow' : 'send');
+    const { settings, brain, access } = data;
+    send.disabled = !local && (access !== 'ready' || active(brain));
+    const model = data.models.find(m => m.id === settings.model)?.label || settings.model || '跟随 ZCode';
+    $('sendbar').replaceChildren(sub(local ? '仅在本机处理' : active(brain) ?
+      '管家 · ' + statuses[brain.status] : model), gap(), send);
+  }
+
+  function reminderDialog(description = '', minutes = 15, original) {
+    const what = field(description, 120, 2, '例如，核对安装包的签名');
+    const when = field('', 24);
+    when.type = 'datetime-local';
+    function setTime(delay) {
+      const d = new Date(Math.ceil((Date.now() + delay * 60000) / 60000) * 60000);
+      when.value = new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    }
+    setTime(minutes);
+    showDialog('新建提醒', [
+      label('提醒内容', what), label('本机时间', when),
+      div('row wrap', ...[15, 60, 180].map(n =>
+        btn(n === 15 ? '15 分钟后' : n / 60 + ' 小时后', () => setTime(n), 'compact line'))),
+      div('note', '归入「' + data.topic.title + '」。在 ZCode 和插件运行时提醒，错过的提醒启动后补上。' +
+        (!data.settings.notify ? '系统通知已关闭，请在动态里查看。' : '免打扰期间只更新动态。')),
+    ], [cancel(), btn('保存提醒', () => change('remind', { topic, title: what.value, at: new Date(when.value).getTime() },
+      () => { if (original) clearGoal(original); toast('已加入动态 · ' + date(new Date(when.value).getTime())); }), 'solid', 'clock')]);
+    if (!description) what.focus();
+  }
+  const getJob = id => [data.brain, data.writer, ...data.tasks].find(j => j.id === id);
+  const topicName = id => data.topics.find(t => t.id === id)?.title || '全部话题';
+  const actionsByReason = {
+    computer: '看预览',
+    attention: '去处理', unknown: '核对会话', offline: '重新连接', failed: '查看原因', changes: '看检查',
+    review: '去验收', running: '看进度', queued: '查看任务', paused: '恢复派发', due: '完成提醒',
+  };
+  function followAction(item) {
+    const job = getJob(item.id);
+    if (item.reason === 'offline') return change(data.access === 'denied' ? 'grant' : 'refresh');
+    if (item.reason === 'paused') return change('pause', { paused: false });
+    if (item.reminder) return change('finishReminder', { id: item.reminder }, () => toast('提醒已完成'));
+    if (!job) return activityDialog();
+    if (job.canOpen && ['attention', 'running'].includes(item.reason)) return openJob(job);
+    if (['brain', 'writer'].includes(job.id)) {
+      modal.close();
+      return jump(job.topic || topic, job.id === 'writer' ? 'desk' : 'chat');
+    }
+    return detail(job);
+  }
+  function later(item, minutes = 15) {
+    return change('mark', { key: item.key, mode: 'snooze', minutes }, () => toast(minutes + ' 分钟后再提醒'));
+  }
+  function actionButton(item) {
+    const caption = item.reason === 'computer' && data.writer.note ? '去补充' : actionsByReason[item.reason];
+    return btn(caption, () => followAction(item), 'solid compact');
+  }
+  function nextCard(item, compact = false) {
+    const body = div('follow-card column ' + item.reason,
+      div('row', el('strong', 'reason', item.label), gap(), sub(date(item.when))),
+      title(item.title), div('small muted', item.note));
+    body.dataset.row = item.key;
+    if (item.topic) body.append(sub(topicName(item.topic)));
+    const actions = div('row wrap tight');
+    if (item.until || item.hidden) {
+      actions.append(sub(item.until ? date(item.until) + ' 再提醒' : '本次已忽略'), gap(),
+        btn('恢复', () => change('mark', { key: item.key, mode: 'restore' }), 'compact line'));
+    } else {
+      actions.append(actionButton(item));
+      if (!compact && item.reason === 'changes' && getJob(item.id)?.canOpen) {
+        actions.append(btn('拟好返工要求', async () => {
+          const job = await call('detail', { id: item.id });
+          if (job.status !== 'changes') throw new Error('交付状态已变化，请重新打开。');
+          const problems = job.results.flatMap((r, i) => r.passed ? [] :
+            ['第 ' + (i + 1) + ' 条 · ' + ruleText(job.checks[i]) + '。' + r.detail]);
+          reviseDialog(job, ('请核对以下未通过的检查，按原要求修正，保留已有成果并重新列出交付文件。\n' + problems.join('\n')).slice(0, 1800));
+        }, 'compact soft', 'edit'));
+      }
+      actions.append(btn('15 分钟后', () => later(item), 'compact', 'clock'));
+      if (!compact) {
+        actions.append(btn('1 小时后', () => later(item, 60), 'compact'));
+        if (!item.reminder) actions.append(btn('本次忽略', () =>
+          change('mark', { key: item.key, mode: 'hide' }), 'compact'));
+      }
+    }
+    body.append(actions);
+    return body;
+  }
+
+  function activityRows(list, limit) {
+    return list.slice(0, limit).map(job => {
+      const button = btn('', () => {
+        if (job.id === 'writer' || job.id === 'brain') {
+          modal.close();
+          return jump(job.topic || topic, job.id === 'writer' ? 'desk' : 'chat');
+        }
+        return detail(job);
+      }, 'timeline-row');
+      button.dataset.row = job.id;
+      const name = job.title || (job.id === 'writer' ? '电脑 · 模型规划' : '管家主会话');
+      const elapsed = Math.max(0, Math.floor((Date.now() - job.updated) / 60000));
+      const meta = (job.projectTitle || topicName(job.topic)) + ' · ' + (elapsed < 1 ? '刚刚' :
+        elapsed <= 59 ? elapsed + ' 分钟前' : date(job.updated));
+      button.append(div('column grow', title(name), sub(meta)), tag(job));
+      return button;
+    });
+  }
+  function activityBody(compact = false) {
+    const feed = data.feed, n = data.counts;
+    const tasks = [...data.tasks].sort((a, b) => b.updated - a.updated);
+    const shown = new Set(feed.active.slice(0, compact ? 2 : feed.active.length).map(item => item.id));
+    const moving = [data.brain, data.writer, ...tasks].filter(j => !shown.has(j.id) && (active(j) || j.status === 'queued'));
+    const done = tasks.filter(j => !shown.has(j.id) && !active(j) && !['queued', 'draft'].includes(j.status));
+    const body = [div('totals', ...[[n.active, '执行中'], [n.waiting, '排队'], [n.review, '待验收'], [n.accepted, '已验收']]
+      .map(([num, caption]) => div('', el('b', '', String(num)), sub(caption))))];
+    if (feed.quiet || !data.settings.notify) body.push(sub(feed.quiet ? '免打扰中 · 仍会更新动态' : '系统通知已关闭'));
+    if (feed.active.length) body.push(div('row', title('需要你决定'), gap(), sub(feed.active.length + ' 项')),
+      ...feed.active.slice(0, compact ? 2 : feed.active.length).map(item => nextCard(item, compact)));
+    else body.push(div('row calm', icon('check'), sub('目前没有需要你决定的事')));
+    if (moving.length) body.push(title('正在跟进'), div('timeline', activityRows(moving, compact ? 3 : 125)));
+    if (feed.upcoming.length) {
+      body.push(title('接下来'));
+      for (const item of feed.upcoming.slice(0, compact ? 2 : 40)) {
+        const future = div('row', div('column grow brief', title(item.title), sub(date(item.at) + ' · ' + topicName(item.topic))),
+          mini('close', '取消这条提醒', () => confirm('取消提醒', item.title, '取消提醒',
+            () => change('finishReminder', { id: item.id }))));
+        future.dataset.row = item.id;
+        body.push(future);
+      }
+    }
+    if (done.length) body.push(title('最近结果'), div('timeline', activityRows(done, compact ? 3 : 12)));
+    if (!compact) {
+      const dormant = feed.items.filter(item => item.hidden || item.until);
+      if (dormant.length) body.push(el('details', '', el('summary', '', '已推迟或忽略 · ' + dormant.length),
+        div('column snoozed', ...dormant.map(i => nextCard(i)))));
+    }
+    return body;
+  }
+  function progressSheet() {
+    const clean = value => String(value || '—').replace(/[\r\n\t]+/g, ' ');
+    const rows = [['话题', '项目', '任务', '状态', '通过检查', '最后更新'], ...data.tasks.slice()
+      .sort((a, b) => b.updated - a.updated).slice(0, 99).map(j => [topicName(j.topic), j.projectTitle,
+        j.title, statuses[j.status], j.total ? j.passed + '/' + j.total : '—', date(j.updated)])];
+    const body = rows.map(row => row.map(clean).join('\t')).join('\n');
+    if (body.length > 11988) throw new Error('任务文字过长，请先整理旧记录。');
+    return previewCommand('Excel：' + body, () => { tab = 'desk'; });
+  }
+  function activityActions() {
+    const canReport = data.tasks.length && !data.computer.pick && !data.computer.proposal && !active(data.writer);
+    return [
+      canReport ? btn(data.tasks.length > 99 ? '最近 99 项' : '进度表预览', progressSheet, 'compact line', 'table') : null, gap(),
+      btn('新建提醒', () => reminderDialog(), 'solid compact', 'add'),
+    ];
+  }
+  const activityOpen = () => modal.open && modal.dataset.activity === 'live';
+  function activityDialog() {
+    showDialog('管家动态', activityBody(), activityActions());
+    modal.dataset.activity = 'live';
+  }
+  function refreshActivity() {
+    // The inbox is live, but a form or a confirmation opened from it stays frozen.
+    const list = modal.querySelector('.panel-body');
+    const top = list.scrollTop;
+    const expanded = list.querySelector('details')?.open;
+    const focus = document.activeElement;
+    const rowKey = focus?.closest('[data-row]')?.dataset.row;
+    const caption = node => node.getAttribute('aria-label') || node.textContent;
+    list.replaceChildren(...activityBody());
+    modal.querySelector('.panel-actions .row').replaceChildren(...activityActions().filter(Boolean));
+    const archive = list.querySelector('details');
+    if (expanded && archive) archive.open = true;
+    if (focus && !focus.isConnected) {
+      const button = [...modal.querySelectorAll('button,summary')].find(node =>
+        node.closest('[data-row]')?.dataset.row === rowKey && caption(node) === caption(focus));
+      (button || modal.querySelector('.panel-title button')).focus({ preventScroll: true });
+    }
+    list.scrollTop = top;
+  }
+  function drawActivity() {
+    const first = data.feed.active[0];
+    const nudge = $('nudge'), rail = $('rail');
+    nudge.replaceChildren();
+    rail.hidden = tab !== 'chat' || !(data.tasks.length || active(data.writer) || data.feed.items.length || data.feed.upcoming.length);
+    if (rail.hidden) rail.replaceChildren();
+    else {
+      const oldY = rail.scrollTop;
+      rail.replaceChildren(div('row', el('h2', '', '管家动态'), gap(), btn('查看全部', activityDialog, 'compact', 'arrow')),
+        ...activityBody(true), btn('新建提醒', () => reminderDialog(), 'line compact', 'add'));
+      rail.scrollTop = oldY;
+    }
+    if (tab !== 'chat') return;
+    if (!first) {
+      const pending = data.tasks.filter(job => ['running', 'stopping', 'sending'].includes(job.status));
+      if (['running', 'stopping', 'sending'].includes(data.writer.status)) pending.push(data.writer);
+      if (pending.length) {
+        const indicator = btn('', activityDialog, 'inflight', 'clock');
+        const queued = data.counts.waiting ? ' · ' + data.counts.waiting + ' 项排队' : '';
+        indicator.append(el('span', 'grow', '正在跟进 ' + pending.length + ' 项' + queued), '看进度', icon('arrow'));
+        nudge.append(indicator);
+      }
+      return;
+    }
+    const open = btn('', activityDialog, 'peek grow');
+    open.append(icon('bell'), div('column grow', el('strong', '', first.label +
+      (data.feed.active.length > 1 ? ' · 另有 ' + (data.feed.active.length - 1) + ' 项' : '')),
+    el('span', 'ellipsis', first.title)));
+    nudge.append(div('row nudge', open, actionButton(first), mini('clock', '15 分钟后再提醒', () => later(first))));
+  }
+
+  const instruction = $('instruction');
+  const names = {
+    workflow: '自动规划 · 最多 4 步',
+    note: '文本笔记', word: 'Word 文档', sheet: 'Excel 表格', web: '打开网页',
+    search: '浏览器搜索', fill: '填写文本框', click: '点击按钮',
+  };
+  const localAction = (action, extra = {}, after) =>
+    change(action, { topic, version: data.computer.version, ...extra }, after);
+  function previewCommand(request, after) {
+    return localAction('preview', { goal: request }, after);
+  }
+
+  function sample(request) {
+    if (instruction.value && instruction.value !== request) {
+      return confirm('替换输入内容', '将把下方示例放入输入框，原文字会被替换。\n\n' + request, '使用示例',
+        () => { modal.close(); setInstruction(request); });
+    }
+    setInstruction(request);
+  }
+  function setInstruction(request) {
+    instruction.value = request;
+    instruction.focus();
+    instruction.setSelectionRange(request.length, request.length);
+  }
+  function clearDesk() {
+    return localAction('clearComputer');
+  }
+  function sendCommand() {
+    const value = instruction.value.trim();
+    if (!value) { instruction.focus(); return; }
+    if (/^(?:取消|暂停|停止)$/.test(value)) return clearDesk();
+    return previewCommand(instruction.value);
+  }
+  instruction.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && !e.isComposing && !changing && data && !modal.open) {
+      e.preventDefault();
+      Promise.resolve(sendCommand()).catch(showError);
+    }
+  });
+
+  function modelDialog() {
+    const current = instruction.value;
+    const kind = select(['workflow', 'word', 'sheet', 'note'].map(id => [id, names[id]]),
+      /https:|随后|然后|再写|再做|并且/i.test(current) ? 'workflow' : /表格|excel|清单表/i.test(current) ?
+        'sheet' : /笔记|记事本|便签/.test(current) ? 'note' : /word|文档|发布说明/i.test(current) ? 'word' : 'workflow', '操作类型');
+    const request = field(current, 4000, 6, '把这些材料整理成一份简短的周报，分进展、风险和下一步。');
+    const model = data.settings.model;
+    const labelText = data.models.find(m => m.id === model)?.label || model || '跟随 ZCode';
+    showDialog('模型规划', [
+      label('操作类型', kind, '可起草笔记、文档、表格，或打开你给出的 HTTPS 链接。每步都需要确认。'), label('给模型的要求与材料', request),
+      div('note', '将以上内容发送到新的 ZCode 会话，使用「' + labelText +
+        '」，会消耗模型额度。请勿填写密码或密钥。控件选择和原窗口内容不会随要求发送。'),
+    ], [cancel(), btn('生成预览', () => localAction('writeDocument', { kind: kind.value, goal: request.value, model },
+      () => { instruction.value = request.value; }), 'solid', 'send')]);
+    request.focus();
+  }
+  function pickDialog() {
+    showDialog('选取一个控件', [
+      el('p', 'small', '先把目标窗口放到旁边。点击下方按钮，倒计时开始后把鼠标停在要操作的控件上，不用点击。'),
+      div('note', '5 秒后读取鼠标下的一个控件。请选有名称的 Windows 文本框，或「预览」「下一页」等浏览按钮。浏览器页面、密码框和发送按钮不支持。'),
+      div('note', '仅在本机核对窗口名、控件名称和原值。选取有效期 2 分钟。不会上传桌面或自动点击。'),
+    ], [cancel(), btn('开始选取', () => localAction('pick'), 'solid', 'pointer')]);
+  }
+
+  function diagnosticDialog() {
+    const start = btn('开始自检', () => {
+      start.disabled = true;
+      start.textContent = '正在检查…';
+      return change('diagnose', {}, r => {
+        showDialog('控件自检通过', [
+          div('row positive', icon('check'), title('.NET Framework ' + r.framework + ' · UI Automation 可用')),
+          el('p', 'small', '示例窗口已完成中文填写、回读和一次预览点击。原文或窗口改变时未执行旧操作。'),
+          div('note', '已验证本机助手。其他程序是否支持，取决于它们提供的控件类型和权限。'),
+        ], [btn('完成', () => modal.close(), 'solid')]);
+      }).finally(() => { start.disabled = false; start.textContent = '开始自检'; });
+    }, 'solid', 'check');
+    showDialog('本机控件自检', [
+      el('p', 'small', '将用本机 .NET Framework 编译随附助手，在专用临时窗口里测试填写、点击、回读和过期保护。'),
+      div('note', '无需模型或网络。不读取其他窗口、剪贴板和鼠标位置，不会打开浏览器或 Office。'),
+    ], [cancel(), start]);
+  }
+
+  function fileCard(file) {
+    const text = div('column grow brief', title(names[file.kind]), sub(date(file.at) + ' · ' + file.size.toLocaleString('zh-CN') + ' 字节'));
+    const open = btn('打开', () => confirm('打开本机文件', '将用系统关联应用打开已回读核对的文件。\n\n' +
+      file.path, '打开文件', () => change('openDocument', { name: file.name }, () => toast('已交给默认应用'))),
+    'line compact', 'open');
+    open.disabled = !data.computer.available;
+    return div('card local-file', div('row', icon(file.kind === 'sheet' ? 'table' : 'note'), text, open),
+      el('details', '', el('summary', '', file.name), label('完整路径', copyPath(file.path))));
+  }
+
+  function targetRow(t) {
+    return div('target column', div('row', icon('pointer'), title(t.name), gap(), sub(t.app)),
+      div('small muted', t.title), t.replacing && div('small caution', '将替换原有文字，请先核对原窗口。'));
+  }
+  function editPreview(p) {
+    const value = field(p.body, p.kind === 'fill' ? 2000 : 12000, 8);
+    const version = data.computer.version;
+    showDialog('修改预览', [label(p.kind === 'web' ? '网址' : '内容', value,
+      p.rows && '每行一条，用制表符、竖线或逗号分列。')],
+    [cancel(), btn('更新预览', () => localAction('preview', { version, edit: true, body: value.value }), 'solid')]);
+    value.focus();
+  }
+
+  function previewCard(p) {
+    const { sequence, position, hold } = data.computer;
+    const version = data.computer.version;
+    const panel = div('card proposal column');
+    if (sequence.length > 1) {
+      panel.append(div('row', title('第 ' + (position + 1) + ' 步，共 ' + sequence.length + ' 步'), gap(),
+        sub('逐步确认')),
+      div('row wrap steps', ...sequence.map((kind, index) => el('span',
+        index === position ? 'step current' : 'step', (index < position ? '✓ ' : (index + 1) + ' ') + names[kind]))));
+    }
+    if (hold) {
+      panel.append(sub('后续步骤尚未执行，可以继续核对或在这里结束。'),
+        div('row wrap', btn('取消后续', clearDesk, 'line compact'), gap(),
+          btn('下一步预览', () => localAction('nextStep', { version }), 'solid compact', 'arrow')));
+      return panel;
+    }
+    panel.append(div('row', el('span', 'tag review', '待确认'), title(names[p.kind]), gap(), sub(p.origin)));
+    if (p.target) panel.append(targetRow(p.target));
+    if (p.url) {
+      panel.append(div('target column', title(new URL(p.url).hostname),
+        p.kind === 'search' && div('small pre', p.body), div('sub pre', p.url)));
+      panel.append(sub('确认后将用默认浏览器访问该地址。请核对域名和可能发出的信息。'));
+    } else if (p.rows) {
+      const grid = el('table');
+      p.rows.forEach((row, i) => grid.append(el('tr', '', row.map(cell => el(i ? 'td' : 'th', '', cell)))));
+      panel.append(div('sheet', grid), sub(p.rows.length + ' 行 × ' + p.rows[0].length + ' 列 · 全部按文字保存'));
+    } else if (p.kind !== 'click') {
+      panel.append(div('doc-body pre', p.body));
+    }
+    if (p.file) panel.append(el('details', 'destination', el('summary', '', '新建至本机 · ' + p.file.name),
+      label('文件完整路径', copyPath(p.file.path))));
+    const approve = p.file ? '确认新建' : p.url ? '确认访问' : p.kind === 'fill' ? '确认填写' : '确认点击';
+    const execute = () => localAction('approveComputer', { version, confirm: true }, () => { instruction.value = ''; });
+    const finalReview = () => {
+      if (p.file) return execute();
+      showDialog('仅执行这一次', [
+        p.target && targetRow(p.target),
+        el('p', 'pre small', p.url || (p.kind === 'fill' ? p.body : '点击「' + p.body + '」')),
+        div('note', '确认后立即执行一次，请核对目标和内容。'),
+      ], [cancel(), btn(approve, execute, 'solid', 'check')]);
+    };
+    panel.append(div('row wrap tight', btn(sequence.length > 1 ? '取消剩余' : '放弃', clearDesk, 'compact'), gap(),
+      p.kind !== 'click' && btn('修改', () => editPreview(p), 'line compact', 'edit'),
+      btn(approve, finalReview, 'solid compact', 'check')),
+    sub('预览有效至 ' + date(p.until) + '，过期后需要重新确认。'));
+    return panel;
+  }
+  const examples = [
+    ['note', '记一条笔记', '记事本写下：周五核对安装包签名\n保存验收记录'],
+    ['table', '制作表格', 'Excel：任务|负责人|状态\n安装测试|小林|进行中\n文档复核|小乔|待验收'],
+    ['note', '新建文档', 'Word：项目进展\n本周已完成安装测试。\n下一步核对交付清单。'],
+    ['globe', '网页搜索', '搜索：Windows 7 SP1 使用手册'],
+  ];
+  let countdown;
+  function drawComputer() {
+    clearInterval(countdown);
+    main.replaceChildren();
+    const { pick, proposal, message, files, available } = data.computer;
+    const writer = data.writer;
+    const busy = active(writer);
+    const editing = !busy && !proposal && (!pick || pick.status === 'ready');
+    $('desktop-input').hidden = !editing;
+    if (message) main.append(div('desk-message small', message));
+    if (busy || writer.note || writer.status === 'failed') {
+      main.append(div('card column', div('row', title('模型规划'), gap(), tag(writer)),
+        div('pre small', writer.note || '正在整理操作步骤，完成后将在这里等你核对。'),
+        div('row wrap', ...jobActions(writer), !busy && btn('收起', () => change('clearWriter', ref(writer)), 'compact'))));
+    }
+    if (proposal) main.append(previewCard(proposal));
+    else if (pick) {
+      const content = div('card column', div('row', title(pick.target ? '已选取控件' : '选取中'), gap(),
+        btn('取消选取', clearDesk, 'line compact')));
+      if (pick.target) {
+        const example = pick.target.kind === 'click' ? '点击「' + pick.target.name + '」' : '填写：发布清单';
+        content.append(targetRow(pick.target), sub('有效至 ' + date(pick.until)), btn(example, () => sample(example), 'soft'));
+      } else {
+        const status = div('note');
+        const updateCountdown = () => {
+          const remaining = Math.max(0, Math.ceil((pick.at - Date.now()) / 1000));
+          status.textContent = !pick.at ? '正在准备本机控件助手…' : remaining ?
+            '把鼠标停在目标控件上，' + remaining + ' 秒后选取。' : '正在核对控件…';
+        };
+        updateCountdown();
+        countdown = setInterval(updateCountdown, 250);
+        content.append(status);
+      }
+      main.append(content);
+    } else if (!busy) {
+      const pickButton = btn('选取控件', pickDialog, 'soft compact', 'pointer');
+      pickButton.disabled = !available;
+      main.append(div('desk-intro column',
+        div('row', div('column grow brief', el('h2', '', '用文字操作电脑'), sub('先预览，确认后只执行一次。')), pickButton),
+        div('examples', ...examples.map(([sym, name, example]) =>
+          btn(name, () => sample(example), 'line', sym))),
+        div('row wrap tight', btn('试试连续操作', () => sample('分步：\n记事本：周五检查安装包\n---\nExcel：项目|状态\n安装|待确认\n签名|待核对'), 'compact soft', 'list'),
+          gap(), available && btn('控件自检', diagnosticDialog, 'compact', 'check')),
+        sub(available ? '打开网页请写明完整 HTTPS 网址。填写或点击前请先选取控件。' :
+          '当前仅支持新建本地文档。Windows 控件和浏览器需在本机 Windows 上使用。')));
+    }
+    if (editing) {
+      const model = btn('模型规划', modelDialog, 'compact', 'edit');
+      model.disabled = data.access !== 'ready' || !!pick;
+      $('desk-actions').replaceChildren(pick ? sub('仅操作已选控件') : model, gap(),
+        btn('本机预览', sendCommand, 'solid compact', 'arrow'));
+      if (data.access !== 'ready' && !pick) main.append(div('row wrap',
+        sub('本机预览无需模型。拟稿需要会话权限。'),
+        btn(data.access === 'denied' ? '授权' : '刷新', () => change(data.access === 'denied' ? 'grant' : 'refresh'), 'line compact')));
+    }
+    if (files.length) {
+      main.append(div('row recent', title('最近新建的文件'), gap(), sub('本机 · ' + files.length + ' 份')));
+      main.append(...files.map(fileCard));
+    }
+  }
+
+
   function render(scroll) {
     const current = jobs(), lastY = main.scrollTop;
     const { counts, settings, brain } = data;
     showPortrait(data.portrait).catch(() => toast('插画加载失败，请刷新或重新安装插件。'));
     $('quick').replaceChildren(
+      bellButton(),
       mini(settings.paused ? 'play' : 'pause', settings.paused ? '恢复派发' : '暂停新派发',
         () => change('pause', { paused: !settings.paused })),
       mini('refresh', '刷新项目与会话', () => change('refresh')),
@@ -505,6 +1084,7 @@ details p {margin-top:7px}
     $('tabs').replaceChildren(...[
       ['chat', '管家', 'chat', 0], ['tasks', '任务', 'list', current.length],
       ['delivery', '交付', 'box', current.filter(needsReview).length],
+      ['desk', '电脑', 'pc', data.computer.proposal ? 1 : 0],
     ].map(([id, caption, sym, count]) => {
       const b = btn(caption, () => switchTab(id), tab === id ? 'current' : '', sym);
       if (count) b.append(el('span', 'counter', String(count)));
@@ -520,29 +1100,32 @@ details p {margin-top:7px}
     function alert(copy, button) {
       banner.append(div('alert', el('span', 'grow', copy), button));
     }
-    if (data.access === 'checking') alert('正在连接 ZCode…');
+    if (tab === 'desk') { /* The local tools also work without a project. */ }
+    else if (data.access === 'checking') alert('正在连接 ZCode…');
     else if (data.access === 'denied') alert('授权后才能规划、派发和跟进任务。', btn('授权', () => change('grant'), 'compact line'));
     else if (data.warning) alert(data.warning, btn('刷新', () => change('refresh'), 'compact'));
     else if (!data.projects.length) alert('请在 ZCode 打开本地项目后刷新，即可派发。', btn('刷新', () => change('refresh'), 'compact'));
-    if (settings.paused) alert('队列已暂停，已发出的会话继续运行。', btn('恢复', () => change('pause', { paused: false }), 'compact'));
-    if (counts.attention) alert('有 ' + counts.attention + ' 个会话需要你处理。', btn('查看', attentionDialog, 'compact'));
+    if (settings.paused && tab !== 'desk' && (!counts.waiting || tab !== 'chat'))
+      alert('队列已暂停，已发出的会话继续运行。', btn('恢复', () => change('pause', { paused: false }), 'compact'));
+    $('desktop-input').hidden = true;
     if (tab === 'chat') drawChat(current);
     else if (tab === 'tasks') drawTasks(current);
+    else if (tab === 'desk') drawComputer();
     else drawDelivery();
     $('composer').hidden = tab !== 'chat';
+    drawActivity();
     $('shortcuts').replaceChildren(
       btn('新建任务', () => editDraft(), 'compact', 'add'),
       btn('进度小结', () => confirm('汇总当前话题', '将最近 24 项任务的状态、摘要和项目名称交给管家会话总结，使用一次模型调用。',
         '生成小结', () => change('digest', { topic })), 'compact', 'note'),
       brain.canOpen && btn('主会话', () => openJob(brain), 'compact', 'open') || gap());
-    const send = btn('发送', sendGoal, 'solid', 'send');
-    send.disabled = data.access !== 'ready' || active(brain);
-    const model = data.models.find(m => m.id === settings.model)?.label || settings.model || '跟随 ZCode';
-    $('sendbar').replaceChildren(sub(active(brain) ? '管家 · ' + statuses[brain.status] : model), gap(), send);
+    sendBar();
     main.scrollTop = scroll ? (tab === 'chat' && data.topic.messages.length ? main.scrollHeight : 0) : lastY;
   }
   function sendGoal() {
     if (!goal.value.trim()) { goal.focus(); return; }
+    const local = localGoal();
+    if (local) return local.run();
     if (active(data.brain) || data.access !== 'ready') return;
     const original = goal.value;
     return change('plan', { topic, goal: original }, () => {
@@ -564,14 +1147,19 @@ details p {margin-top:7px}
       };
       const art = btn('', nextPortrait, 'illustration art-switch', null, '换一张小狐娘插画');
       main.append(div('intro', art, el('h1', '', '今天想完成什么？'),
-        el('p', '', '我会把目标拆成任务草稿。你确认项目和要求后，我再派发、跟进和检查交付。'),
-        div('column suggestions', suggest('审查最近的改动', 'branch', '请规划一次代码审查，检查最近的改动和潜在回归。只做分析，不修改文件。'),
+        el('p', '', '我会跟进任务，遇到需要你决定的事就提醒你。也可以让我做表格、写文档。'),
+        div('suggestions', suggest('设个提醒', 'clock', '15分钟后提醒我核对安装包签名'),
+          suggest('做张表格', 'table', 'Excel：项目|状态\n安装测试|已完成\n签名复核|待确认'),
+          suggest('审查最近的改动', 'branch', '请规划一次代码审查，检查最近的改动和潜在回归。只做分析，不修改文件。'),
           suggest('补齐安装文档', 'note', '请梳理项目的安装和运行步骤，补齐 README.md 中的安装与验证说明。'))));
     }
     for (const item of messages) {
       const node = div('msg' + (item.role === 'user' ? ' me' : ''));
       if (item.role !== 'user') node.append(div('byline', div('portrait'), el('strong', '', '小狐娘'), date(item.at)));
-      if (item.role === 'report') {
+      if (item.role === 'document') {
+        const file = data.computer.files.find(f => f.name === item.body);
+        node.append(file ? fileCard(file) : div('small', '已创建本地文档 · ' + item.body));
+      } else if (item.role === 'report') {
         const job = current.find(t => t.id === item.task);
         node.append(div('card column', div('pre small', item.body), job && div('row', tag(job), gap(),
           btn('查看任务', () => detail(job), 'soft compact', 'arrow'))));
@@ -607,11 +1195,6 @@ details p {margin-top:7px}
       confirm('确认已在 ZCode 中核对', '只在确认原会话已经结束后解除跟踪。这会释放并发名额，无法替你中断原会话。',
         '已核对，解除跟踪', () => change('release', { ...ref(job), confirm: true }), true), 'danger compact'));
     return actions;
-  }
-  function attentionDialog() {
-    const list = [data.brain, ...data.tasks].filter(j => ['attention', 'unknown'].includes(j.status));
-    showDialog('需要你处理', list.map(job => div('item column', div('row', title(job.title || '管家主会话'), gap(), tag(job)),
-      sub(job.note), div('row wrap', jobActions(job)))), [btn('关闭', () => modal.close())]);
   }
   function drawTasks(list) {
     const drafts = list.filter(j => j.status === 'draft');
@@ -718,10 +1301,18 @@ details p {margin-top:7px}
     const model = select(models, s.model, '选择模型');
     const portrait = portraitPicker(s.portrait);
     const paused = check('暂停新的派发，继续跟踪已发出的会话', s.paused);
-    const notify = check('需要处理或验收时发送系统通知', s.notify);
+    const notify = check('用系统通知提醒我，仅显示汇总数量', s.notify);
+    const cadence = select([0, 5, 15, 30, 60, 120].map(n => [n, n ? n + ' 分钟' : '关闭追加跟进']),
+      s.cadence, '主动跟进间隔');
+    const start = field(s.quietStart, 5), end = field(s.quietEnd, 5);
+    start.type = end.type = 'time';
+    const follow = el('details', 'follow-settings', el('summary', '', '主动跟进与免打扰'),
+      label('主动跟进间隔', cadence, '长时间执行或排队时提示一次。审批和验收仍未处理时再提醒一次。'),
+      div('row', label('免打扰开始', start), label('免打扰结束', end)),
+      sub('按本机时间暂停系统通知，动态仍会更新。同时留空可取消。'));
     const monitor = check('生成桌面悬浮窗状态文件', s.monitor);
     const info = div('column monitor-info',
-      div('note', '悬浮窗只读取计数、暂停状态、形象编号和更新时间。保存后手动运行启动文件，关闭小窗即可退出。'),
+      div('note', '悬浮窗显示汇总状态。可请求打开动态或电脑面板，不会批准操作。保存后手动运行启动文件，关闭小窗即可退出。'),
       data.monitorPath && label('状态文件', copyPath(data.monitorPath)),
       data.launcherPath && label('悬浮窗启动文件', copyPath(data.launcherPath)));
     info.hidden = !monitor.input.checked;
@@ -730,15 +1321,16 @@ details p {margin-top:7px}
       portrait,
       label('模型', model, '应用于下一轮规划及新派发的任务。返工沿用原模型。'),
       label('项目并发数', parallel, '同一项目按顺序执行。管家主会话独立运行。'),
-      paused.view, notify.view, monitor.view, info,
+      paused.view, notify.view, follow, monitor.view, info,
     ];
     content.push(div('row wrap', btn('请求权限', () => change('grant'), 'compact line'),
       data.brain.canOpen && btn('打开主会话', () => openJob(data.brain), 'compact line'),
       !active(data.brain) && data.brain.canOpen && btn('更换主会话', () => confirm('更换管家主会话',
         '下次发送时新建管家会话。原会话、备忘和任务记录保留。', '更换', () => change('reset')), 'compact line')),
-      div('sub', '小狐娘 0.1.1 · 社区插件。GLM 娘角色原案来自 B 站 ZipZipPipe，插画由 GPT Image 生成。'));
+      div('sub', '小狐娘 0.2.0 · 社区插件。GLM 娘角色原案来自 B 站 ZipZipPipe，插画由 GPT Image 生成。'));
     showDialog('设置', content, [cancel(), btn('保存', () => change('settings', {
       parallel: Number(parallel.value), model: model.value, paused: paused.input.checked,
+      cadence: Number(cadence.value), quietStart: start.value, quietEnd: end.value,
       notify: notify.input.checked, monitor: monitor.input.checked, portrait: portrait.querySelector(':checked').value,
     }, () => toast('设置已保存')), 'solid')]);
   }
@@ -844,8 +1436,8 @@ details p {margin-top:7px}
     return btn('移除', () => confirm('移除任务记录', '仅移除小狐娘里的这项记录。ZCode 会话和项目文件均保留。', '移除',
       () => change('remove', ref(job)), true), 'compact danger');
   }
-  function reviseDialog(job) {
-    const feedback = field('', 1800, 4, '还需修改什么？请描述预期结果。');
+  function reviseDialog(job, initial = '') {
+    const feedback = field(initial, 1800, 4, '还需修改什么？请描述预期结果。');
     const content = [label('返工要求', feedback, '将再次调用模型。原有检查会保留，文字描述需你自行核对。')];
     const paths = [...new Set(job.checks.map(check => check.file))];
     const include = check('新增“必须包含”检查', false);
@@ -922,6 +1514,7 @@ details p {margin-top:7px}
     showDialog('任务详情', sections, actions);
   }
   goal.addEventListener('input', () => {
+    if (data) sendBar();
     goal.style.height = 'auto';
     goal.style.height = Math.min(goal.scrollHeight + 2, 145) + 'px';
     drafts.set(topic, goal.value);
@@ -944,11 +1537,12 @@ details p {margin-top:7px}
   };
   let pushEnabled = false;
   let pendingUpdate;
+  const canUpdate = () => initialized && !document.hidden && !changing && (!modal.open || activityOpen()) &&
+    document.activeElement?.tagName !== 'SELECT';
   function refreshVisible() {
     clearTimeout(pendingUpdate);
     pendingUpdate = setTimeout(() => {
-      if (initialized && !document.hidden && !modal.open && !changing &&
-          document.activeElement?.tagName !== 'SELECT') update().catch(showError);
+      if (canUpdate()) update().catch(showError);
     }, 75);
   }
   async function subscribe() {
@@ -973,14 +1567,13 @@ details p {margin-top:7px}
   }
   init().catch(showError);
   async function poll() {
-    if (initialized && !document.hidden && !modal.open && !changing &&
-        document.activeElement?.tagName !== 'SELECT') {
+    if (canUpdate()) {
       try { await update(); } catch (e) { showError(e); }
     }
     setTimeout(poll, pushEnabled ? 12000 : data?.counts.active || data?.access === 'checking' ? 1550 : 3200);
   }
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && initialized && !modal.open && !changing) update().catch(showError);
+    if (canUpdate()) update().catch(showError);
   });
   modal.addEventListener('close', refreshVisible);
   document.addEventListener('focusout', e => { if (e.target.tagName === 'SELECT') refreshVisible(); });

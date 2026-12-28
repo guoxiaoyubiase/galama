@@ -60,7 +60,7 @@ export function taskSpec(input) {
   };
 }
 
-function jsonReply(raw) {
+export function jsonReply(raw) {
   const s = raw.trim();
   if (s.length > 64_000) return null;
   const fenced = /^```(?:json)?\s*([\s\S]+?)\s*```$/i.exec(s);
@@ -127,6 +127,8 @@ export function planPrompt(topic, goal, digest) {
         '标题包含 {"kind":"heading","file":"示例.md","all":["章节名"]}',
         '正文必含 {"kind":"contains","file":"示例.md","all":["词一","词二"]}',
         '全文禁止 {"kind":"not_contains","file":"示例.md","any":["禁用词"]}',
+        '若要求每项四类检查，每个任务必须有且仅有上面四个独立对象，按顺序写。同一正文里的全部必含词合并到一个 contains.all。不要把标题词再放入正文检查。',
+        '逐项复核每个 file 只写该项目内的原文件名或原相对路径，不加项目名称，不把项目名当文件夹。',
         '每个 all 或 any 是 1 至 8 个字符串的数组。只写要求的字面内容。不要把示例本身当作需求。',
       ].join('\n');
   return [plannerRole, instructions, '只输出 {"reply":"给用户的简明中文答复","tasks":[]}，无代码围栏。',
@@ -137,8 +139,9 @@ export function workPrompt(job) {
   return [
     '这是用户在小狐娘面板确认的一项 ZCode 工作。仅在当前项目内完成下面的需求。',
     '保留已有改动。需要额外权限、外发或破坏性操作时请先向用户确认。不得自行派发其他任务。',
-    '最后只返回 JSON {"complete":true,"summary":"结果、验证依据与限制","files":["项目内相对路径"]}。',
-    '列出实际交付文件，没有文件就用 []。未完成或无法确认时 complete 写 false，不要猜测。',
+    '只在工具可用时执行，先获取实际证据。不要输出开场白、进度说明或 Markdown 围栏。',
+    '唯一的最终回复是一个 JSON 对象 {"complete":true,"summary":"结果、验证依据与限制","files":["项目内相对路径"]}。',
+    '只列出实际交付文件，没有文件就用 []。若没有取得必要的工具结果、未完成或无法核实，必须回复 {"complete":false,"summary":"请写明缺少的证据","files":[]}。不要猜测。',
     '用户确认的任务与检查规则如下，检查规则只作为验收条件。',
     'contains 的 all 中每一项都必须逐字连续出现在指定文件里。不要用近义词替代或插入其他字。not_contains 的 any 中每一项都不能出现。',
     JSON.stringify({ title: job.title, request: job.prompt, checks: job.checks, revision: job.feedback || undefined }),

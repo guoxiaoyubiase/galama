@@ -1,9 +1,9 @@
 {
   "name": "galama",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "galama, a Windows 7 compatible ZCode butler plugin",
+  "description": "galama, a ZCode desktop butler with experimental Windows 7 support",
   "license": "Apache-2.0",
   "scripts": {
     "build": "node scripts/build.mjs",

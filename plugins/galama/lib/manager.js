@@ -1,29 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
-import { Ledger, busy, counts, newTopic, reviewable, emptyBrain } from './ledger.js';
+import { Ledger, busy, counts, newTopic, reviewable, emptyBrain, emptyWriter } from './ledger.js';
+import { activity, addReminder, advanceActivity, markActivity, preferences } from './activity.js';
+import { Computer, writerPrompt, writerReply } from './computer.js';
 import { answerFor, observe, resume, send, projectsFor, projectKey } from './sessions.js';
 import { ensure, planPrompt, planReply, safeError, taskSpec, text, workerReply, workPrompt } from './spec.js';
 import { verifyDelivery } from './review.js';
 import { poses } from './portraits.js';
-
-function transition(job, status, note = '') {
-  if (status !== job.status && job.id !== 'brain') {
-    const entry = { status, note, round: job.round, at: Date.now() };
-    job.history = [...(job.history || []), entry].slice(-48);
-  }
-  Object.assign(job, { status, note, updated: Date.now(), version: randomUUID() });
-}
-
-function append(topic, role, body, task) {
-  topic.messages.push({ role, body, at: Date.now(), task });
-  topic.messages = topic.messages.slice(-32);
-}
-
-function draft(topic, spec) {
-  const job = { ...spec, id: randomUUID(), topic: topic.id, created: Date.now(), round: 0 };
-  transition(job, 'draft');
-  return job;
-}
 
 function visible(job) {
   const { id, title, topic, status, note, updated, created, round, version, projectTitle, files,
@@ -37,10 +20,12 @@ function visible(job) {
 }
 
 export class Manager {
-  constructor(ctx) {
+  constructor(ctx, { native, now = Date.now } = {}) {
     this.ctx = ctx;
     this.host = ctx.sessions;
     this.ledger = new Ledger(ctx.extension.dataPath);
+    this.now = now;
+    this.computer = new Computer(ctx.extension.dataPath, () => this.publish(), native, now);
     this.projects = [];
     this.models = [];
     this.access = 'checking';
@@ -48,6 +33,25 @@ export class Manager {
     this.lastBadge = null;
     this.pending = Promise.resolve();
     this.closed = false;
+  }
+
+  transition(job, status, note = '') {
+    if (status !== job.status && !['brain', 'writer'].includes(job.id)) {
+      const entry = { status, note, round: job.round, at: this.now() };
+      job.history = [...(job.history || []), entry].slice(-48);
+    }
+    Object.assign(job, { status, note, updated: this.now(), version: randomUUID() });
+  }
+
+  append(topic, role, body, task) {
+    topic.messages.push({ role, body, at: this.now(), task });
+    topic.messages = topic.messages.slice(-32);
+  }
+
+  draft(topic, spec) {
+    const job = { ...spec, id: randomUUID(), topic: topic.id, created: this.now(), round: 0 };
+    this.transition(job, 'draft');
+    return job;
   }
 
   get state() { return this.ledger.state; }
@@ -64,17 +68,17 @@ export class Manager {
 
   async init() {
     await this.ledger.load();
-    this.cold = new Set([this.state.brain, ...this.state.tasks]
+    this.cold = new Set([this.state.brain, this.state.writer, ...this.state.tasks]
       .filter(job => busy(job) && job.operation).map(job => job.requestId));
     this.publish();
     await this.syncMonitor();
   }
 
   publish() {
+    if (this.closed) return;
     this.ledger.stamp = randomUUID();
     this.onUpdate?.();
-    const n = counts(this.state);
-    const badge = n.attention + n.review + n.failed || null;
+    const badge = activity(this.state, this.access, this.now(), this.computer).active.length || null;
     if (badge !== this.lastBadge) {
       try { this.ctx.slots.update('home', { badge }); this.lastBadge = badge; }
       catch { /* The window is reconnecting. */ }
@@ -83,7 +87,7 @@ export class Manager {
 
   async syncMonitor() {
     try {
-      await this.ledger.publishMonitor();
+      await this.ledger.publishMonitor(this.access, this.computer);
       if (this.monitorError) { this.monitorError = false; this.publish(); }
     } catch {
       this.monitorError = true;
@@ -95,6 +99,21 @@ export class Manager {
     await this.ledger.commit();
     this.publish();
     if (this.state.settings.monitor) await this.syncMonitor();
+  }
+
+  async openPanelRequest() {
+    if (!this.state.settings.monitor || this.closed) return;
+    try {
+      const tab = await this.ledger.panelRequest();
+      if (!tab) return;
+      this.focus = { tab, token: randomUUID(), until: this.now() + 15000 };
+      this.publish();
+      await this.syncMonitor();
+      await this.ctx.views.open('home');
+    } catch {
+      this.warning = '暂时无法从悬浮窗打开面板，请在 ZCode 里点击小狐娘。';
+      this.publish();
+    }
   }
 
   notify(body) {
@@ -113,6 +132,7 @@ export class Manager {
 
   job(id, allowBrain = false) {
     if (allowBrain && id === 'brain') return this.state.brain;
+    if (allowBrain && id === 'writer') return this.state.writer;
     const task = this.state.tasks.find(item => item.id === id);
     ensure(task, '任务不存在，请刷新');
     return task;
@@ -122,7 +142,7 @@ export class Manager {
     const state = this.state;
     const topic = state.topics.find(t => t.id === input.topic) || state.topics[0];
     const portrait = this.ledger.portraits.current(state);
-    const stamp = this.ledger.stamp + ':' + portrait;
+    const stamp = this.ledger.stamp + ':' + portrait + ':' + Math.floor(this.now() / 60000);
     if (!this.ledger.failure && input.stamp === stamp && input.topic === topic.id) {
       return { same: true };
     }
@@ -132,6 +152,8 @@ export class Manager {
         this.monitorError ? '悬浮窗状态写入失败，请核对数据目录。' : this.warning,
       topics: state.topics.map(({ id, title }) => ({ id, title })),
       topic, tasks: state.tasks.map(visible), brain: visible(state.brain), counts: counts(state),
+      writer: visible(state.writer), computer: this.computer.snapshot(state.documents),
+      feed: activity(state, this.access, this.now(), this.computer), focus: this.focus,
       projects: this.projects.map(({ key, title, ref }) => ({ key, title, id: ref.projectId })),
       models: this.models, settings: state.settings,
       monitorPath: state.settings.monitor ? this.ledger.monitor : '',
@@ -157,9 +179,10 @@ export class Manager {
 
   async refresh() {
     try {
-      const own = this.state.brain.session?.project;
-      const reserved = own ? projectKey(own) : this.state.plannerProject;
-      this.projects = (await projectsFor(this.host)).filter(row => row.key !== reserved);
+      const reserved = [this.state.brain, this.state.writer].map(job => job.session?.project)
+        .filter(Boolean).map(projectKey);
+      reserved.push(this.state.plannerProject);
+      this.projects = (await projectsFor(this.host)).filter(row => !reserved.includes(row.key));
       this.access = 'ready';
       this.warning = '';
     } catch (e) {
@@ -211,7 +234,8 @@ export class Manager {
         ensure(model === '' || model === state.settings.model || this.models.some(m => m.id === model),
           '模型不可用，请刷新模型列表');
         if (state.settings.portrait !== portrait) this.ledger.portraits.preview = undefined;
-        state.settings = { parallel, paused, model, notify, monitor, portrait };
+        const follow = preferences(input, state.settings);
+        state.settings = { parallel, paused, model, notify, monitor, portrait, ...follow };
         break;
       }
       case 'pause':
@@ -233,8 +257,71 @@ export class Manager {
       case 'deleteTopic':
         this.topic(input.id);
         ensure(state.topics.length > 1 && !state.tasks.some(t => t.topic === input.id) &&
-          !(busy(state.brain) && state.brain.topic === input.id), '只能移除没有任务且未在规划中的话题，至少保留一个话题');
+          !state.follow.reminders.some(r => r.topic === input.id) && this.computer.topic !== input.id &&
+          ![state.brain, state.writer].some(j => busy(j) && j.topic === input.id),
+        '只能移除没有任务、提醒和未完成操作的话题，至少保留一个话题');
         state.topics = state.topics.filter(t => t.id !== input.id);
+        break;
+      case 'remind':
+        this.topic(input.topic);
+        result.id = addReminder(state, input, this.now());
+        break;
+      case 'finishReminder':
+        ensure(state.follow.reminders.some(r => r.id === input.id), '提醒已失效');
+        state.follow.reminders = state.follow.reminders.filter(r => r.id !== input.id);
+        break;
+      case 'mark':
+        markActivity(state, this.access, input, this.now(), this.computer);
+        break;
+      case 'diagnose':
+        ensure(!this.computer.pick, '请先结束控件选取');
+        return { framework: await this.computer.native.diagnose() };
+      case 'pick': case 'preview': case 'clearComputer': case 'approveComputer': case 'writeDocument': case 'nextStep': {
+        const desk = this.computer;
+        const topic = this.topic(input.topic);
+        ensure(!busy(state.writer), '正在起草，请先等待模型回复或停止本轮');
+        desk.match(input);
+        if (input.action === 'pick') desk.select(input);
+        else if (input.action === 'nextStep') desk.proceed(input);
+        else if (input.action === 'preview') {
+          const origin = input.edit ? desk.topic : topic.id;
+          desk.preview(input);
+          desk.topic = origin;
+        } else if (input.action === 'clearComputer') desk.reset('本次操作已取消。');
+        else if (input.action === 'writeDocument') {
+          ensure(this.access === 'ready' && input.model === state.settings.model, '请检查会话授权和当前模型');
+          const prompt = writerPrompt(input.kind, input.goal);
+          await this.ledger.prepareWorkspace();
+          desk.reset();
+          // A new, plugin-owned session each time. Do not send task records,
+          // existing text, selected controls or window titles to the model.
+          state.writer = { ...emptyWriter(), topic: topic.id, kind: input.kind, model: state.settings.model };
+          this.writerSource = input.kind === 'workflow' ? input.goal : undefined;
+          await this.issue(state.writer, prompt);
+          return {};
+        } else {
+          const previous = state.documents[0];
+          const owner = this.topic(desk.topic);
+          await desk.approve(input, state.documents);
+          if (!desk.proposal) desk.topic = null;
+          if (previous !== state.documents[0]) {
+            const record = state.documents[0];
+            this.append(owner, 'document', record.name);
+            await this.save();
+          }
+          return {};
+        }
+        if (state.writer.status === 'idle' && state.writer.note) state.writer.note = '';
+        this.publish();
+        return {};
+      }
+      case 'openDocument':
+        await this.computer.open(input.name, state.documents);
+        return {};
+      case 'clearWriter':
+        ensure(!busy(state.writer) && state.writer.version === input.version, '模型会话尚未结束或已变化');
+        state.writer = emptyWriter();
+        this.writerSource = undefined;
         break;
       case 'plan': case 'digest':
         await this.plan(input);
@@ -247,7 +334,7 @@ export class Manager {
       case 'draft': {
         const spec = taskSpec(input);
         const topic = this.topic(input.topic);
-        const job = input.id ? this.job(input.id) : draft(topic, spec);
+        const job = input.id ? this.job(input.id) : this.draft(topic, spec);
         ensure(job.status === 'draft' && job.topic === topic.id && (!input.id || job.version === input.version),
           '此草稿已更新，请重新打开');
         const project = this.projects.find(row => row.key === input.projectKey);
@@ -256,7 +343,7 @@ export class Manager {
           projectKey: project?.key, projectTitle: project?.title,
           autoRepair: input.autoRepair === true && spec.checks.some(c => c.kind !== 'file_exists'),
         });
-        transition(job, 'draft');
+        this.transition(job, 'draft');
         if (!input.id) {
           ensure(state.tasks.length < 120, '记录已满，请先移除旧任务');
           state.tasks.push(job);
@@ -286,10 +373,11 @@ export class Manager {
         ensure(input.confirm === true && job.status === 'unknown' && input.version === job.version,
           '请先在 ZCode 确认本轮已结束');
         if (job.id === 'brain') state.brain = emptyBrain();
+        else if (job.id === 'writer') { state.writer = emptyWriter(); this.writerSource = undefined; }
         else {
           job.session = undefined;
           job.operation = undefined;
-          transition(job, 'stopped', '已手动解除跟踪。此操作没有中断宿主会话。');
+          this.transition(job, 'stopped', '已手动解除跟踪。此操作没有中断宿主会话。');
         }
         break;
       }
@@ -320,7 +408,7 @@ export class Manager {
           this.enqueue(job);
         } else {
           ensure(reviewable(job), '当前任务无需验收');
-          if (input.action === 'accept') transition(job, 'accepted', '用户已确认交付');
+          if (input.action === 'accept') this.transition(job, 'accepted', '用户已确认交付');
           else await this.check(job, false);
         }
         break;
@@ -354,10 +442,10 @@ export class Manager {
   }
 
   enqueue(job, note) {
-    job.queued = Date.now();
+    job.queued = this.now();
     job.operation = undefined;
     job.execution = undefined;
-    transition(job, 'queued', note);
+    this.transition(job, 'queued', note);
   }
 
   async plan(input) {
@@ -375,7 +463,7 @@ export class Manager {
     if (!state.brain.session) await this.ledger.prepareWorkspace();
     state.brain = { ...emptyBrain(), session: state.brain.session, topic: topic.id,
       digest, model: state.settings.model };
-    append(topic, 'user', goal);
+    this.append(topic, 'user', goal);
     await this.issue(state.brain, planPrompt(topic, goal, records));
   }
 
@@ -392,7 +480,7 @@ export class Manager {
     job.round = (job.round || 0) + 1;
     job.operation = undefined;
     job.execution = undefined;
-    transition(job, 'sending');
+    this.transition(job, 'sending');
     await this.save();
     if (this.closed) return;
     try {
@@ -405,28 +493,29 @@ export class Manager {
         ensure(projectKey(session.project) === job.projectKey, '回执项目不匹配');
       }
       if (session) job.session = session;
-      if (job.id === 'brain' && session?.project) {
+      if (['brain', 'writer'].includes(job.id) && session?.project) {
         this.state.plannerProject = projectKey(session.project);
         this.projects = this.projects.filter(p => p.key !== this.state.plannerProject);
       }
       if (accepted === 'rejected') {
         const code = /^[a-zA-Z0-9._-]{1,90}$/.test(receipt.reason || '') ? '（' + receipt.reason + '）' : '';
-        transition(job, 'failed', 'ZCode 拒绝了本次请求' + code + '，请核对项目、权限和模型。');
+        this.transition(job, 'failed', 'ZCode 拒绝了本次请求' + code + '，请核对项目、权限和模型。');
       } else {
         job.operation = operation;
-        if (accepted === 'accepted' && operation) transition(job, 'running');
-        else transition(job, 'unknown', 'ZCode 未确认接收。请核对会话，不会自动重发。');
+        if (accepted === 'accepted' && operation) this.transition(job, 'running');
+        else this.transition(job, 'unknown', 'ZCode 未确认接收。请核对会话，不会自动重发。');
       }
     } catch (e) {
       const blocked = ['not-granted', 'not-declared', 'invalid-input', 'forbidden', 'resume-failed'].includes(e.code);
       if (e.code === 'not-granted') this.access = 'denied';
-      transition(job, blocked ? 'failed' : 'unknown', safeError(e) + (blocked ? '' : ' 不会自动重发。'));
+      this.transition(job, blocked ? 'failed' : 'unknown', safeError(e) + (blocked ? '' : ' 不会自动重发。'));
     }
+    if (job.id === 'writer' && !busy(job)) this.writerSource = undefined;
     await this.save();
-    if (['unknown', 'failed'].includes(job.status)) this.notify('会话派发需要核对，请返回小狐娘。');
     if (fresh && job.status === 'running' && this.host.renameSession) {
       // Name only the session we just created. Never overwrite later user edits.
-      const title = job.id === 'brain' ? '小狐娘 · 管家' : '小狐娘 · ' + job.title;
+      const title = job.id === 'brain' ? '小狐娘 · 管家' : job.id === 'writer' ?
+        (job.kind === 'workflow' ? '小狐娘 · 操作规划' : '小狐娘 · 文档拟稿') : '小狐娘 · ' + job.title;
       this.host.renameSession({ sessionId: job.session.sessionId, requestId: randomUUID(), title })
         .catch(() => {});
     }
@@ -434,7 +523,7 @@ export class Manager {
 
   async interrupt(job) {
     if (job.status === 'queued') {
-      transition(job, 'stopped', '已取消排队');
+      this.transition(job, 'stopped', '已取消排队');
       return;
     }
     ensure(['running', 'attention'].includes(job.status) && job.operation && job.execution,
@@ -446,7 +535,7 @@ export class Manager {
       sessionId: job.session.sessionId, expectedExecutionId: latest.executionId, requestId: randomUUID(),
     });
     ensure(result.status === 'applied', '未确认中断，请到原会话核实');
-    transition(job, 'stopping', '已请求停止，等待 ZCode 确认');
+    this.transition(job, 'stopping', '已请求停止，等待 ZCode 确认');
   }
 
   async check(job, automatic) {
@@ -462,33 +551,44 @@ export class Manager {
       this.enqueue(job, '检查未通过，已按授权排队返工一次');
       return;
     }
-    transition(job, review.status, job.report.incomplete ?
+    this.transition(job, review.status, job.report.incomplete ?
       '会话未明确报告完整交付，请在原会话核对。' : unresolved ?
       '有规则无法自动检查，请手工核实。' : job.checks.length ? '' : '未设置规则，需人工验收。');
   }
 
   async complete(job) {
     const raw = await answerFor(this.host, job.operation);
-    if (job.id === 'brain') {
+    if (job.id === 'writer') {
+      try {
+        ensure(raw, '未能取得本轮完整文稿，请核对原会话。');
+        const data = writerReply(raw, job.kind, this.writerSource);
+        if (data.body || data.steps) {
+          this.computer.plan(data.steps || [{ kind: job.kind, body: data.body }], data.steps ? '模型规划' : '模型拟稿');
+          this.computer.topic = job.topic;
+        }
+        this.transition(job, 'idle', data.question || '');
+      } catch (e) { this.transition(job, 'failed', safeError(e)); }
+      finally { this.writerSource = undefined; }
+    } else if (job.id === 'brain') {
       const topic = this.topic(job.topic);
       if (!raw) {
-        transition(job, 'failed', '未取得本轮完整回复，请打开管家会话核对。');
+        this.transition(job, 'failed', '未取得本轮完整回复，请打开管家会话核对。');
         return;
       }
       const plan = planReply(raw);
       const capacity = this.state.tasks.length + plan.tasks.length <= 120;
       if (!job.digest && capacity) {
-        for (const spec of plan.tasks) this.state.tasks.push(draft(topic, spec));
+        for (const spec of plan.tasks) this.state.tasks.push(this.draft(topic, spec));
       }
-      append(topic, 'assistant', plan.reply);
-      transition(job, 'idle', !capacity ? '任务记录已满，未导入草稿。' :
+      this.append(topic, 'assistant', plan.reply);
+      this.transition(job, 'idle', !capacity ? '任务记录已满，未导入草稿。' :
         plan.malformed ? '本次只显示文字，未自动生成草稿。' : '');
     } else {
       job.report = workerReply(raw || '未取得可对应到本轮的回复，请打开原会话。');
       await this.check(job, true);
       if (reviewable(job)) {
         const lines = [job.title + ' · 第 ' + job.round + ' 轮', job.report.summary.slice(0, 420)];
-        append(this.topic(job.topic), 'report', lines.join('\n'), job.id);
+        this.append(this.topic(job.topic), 'report', lines.join('\n'), job.id);
       }
     }
   }
@@ -508,35 +608,48 @@ export class Manager {
       job.execution = observed?.executionId;
       switch (observed?.status) {
         case 'needs_attention':
-          transition(job, 'attention', observed.attention?.kind === 'question' ? '请在 ZCode 回答提问' : '请在 ZCode 处理审批');
+          this.transition(job, 'attention', observed.attention?.kind === 'question' ? '请在 ZCode 回答提问' : '请在 ZCode 处理审批');
           break;
         case 'accepted': case 'running': case 'queued':
-          if (job.status !== 'stopping') transition(job, 'running', observed.status === 'queued' ? 'ZCode 内排队中' : '');
+          if (job.status !== 'stopping') this.transition(job, 'running', observed.status === 'queued' ? 'ZCode 内排队中' : '');
           break;
-        case 'failed': transition(job, 'failed', 'ZCode 报告本轮失败，请查看原会话。'); break;
-        case 'interrupted': transition(job, 'stopped', 'ZCode 已确认中断'); break;
+        case 'failed': this.transition(job, 'failed', 'ZCode 报告本轮失败，请查看原会话。'); break;
+        case 'interrupted': this.transition(job, 'stopped', 'ZCode 已确认中断'); break;
         case 'completed': await this.complete(job); break;
-        default: transition(job, 'unknown', '暂时无法确认本轮状态，将继续核对。');
+        default: this.transition(job, 'unknown', '暂时无法确认本轮状态，将继续核对。');
       }
     } catch (err) {
       if (err.code === 'not-granted') this.access = 'denied';
-      transition(job, 'unknown', safeError(err));
+      this.transition(job, 'unknown', safeError(err));
     } finally {
       lease?.dispose();
+      if (job.id === 'writer' && !busy(job)) this.writerSource = undefined;
     }
     if (job.status === old[0] && job.note === old[1] && job.execution === old[2]) {
       Object.assign(job, { updated, version });
       return;
     }
     await this.save();
-    if (job.status !== old[0] && ['attention', 'unknown', 'failed', 'changes', 'review', 'passed'].includes(job.status)) {
-      this.notify(reviewable(job) ? '有新的交付结果，请验收。' : '有会话需要你处理。');
-    }
   }
 
   async tick() {
+    if (this.closed) return;
+    try { await this.work(); }
+    finally {
+      if (!this.closed && !this.ledger.failure) {
+        const expired = this.computer.expire();
+        const follow = advanceActivity(this.state, this.access, this.now(), this.computer);
+        if (follow.changed) await this.save();
+        else if (expired || this.feedKey !== follow.viewKey) this.publish();
+        this.feedKey = follow.viewKey;
+        if (follow.message) this.notify(follow.message);
+      }
+    }
+  }
+
+  async work() {
     if (this.access !== 'ready' || this.closed) return;
-    for (const job of [this.state.brain, ...this.state.tasks]) {
+    for (const job of [this.state.brain, this.state.writer, ...this.state.tasks]) {
       if (this.closed || this.access !== 'ready') return;
       await this.poll(job);
     }
@@ -551,7 +664,7 @@ export class Manager {
       if (running.some(other => other.projectKey === job.projectKey)) continue;
       const match = this.projects.find(p => p.key === job.projectKey && p.title === job.projectTitle);
       if (!match) {
-        transition(job, 'failed', '项目已关闭或更名，未派发。请重新选择项目。');
+        this.transition(job, 'failed', '项目已关闭或更名，未派发。请重新选择项目。');
         await this.save();
         continue;
       }
