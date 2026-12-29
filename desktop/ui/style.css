@@ -555,6 +555,9 @@ pre {
 #screen:has(.stage[hidden]) {
   flex: 0 0 36px;
 }
+#shell:has(#screen:not([hidden]) .stage:not([hidden])) #history {
+  flex: 1 1 0;
+}
 .videoHead {
   display: flex;
   align-items: center;
@@ -598,7 +601,7 @@ pre {
   transform: rotate(180deg);
 }
 #screen .stage {
-  cursor: zoom-in;
+  container-type: size;
   flex: 1;
   min-height: 0;
   overflow: hidden;
@@ -610,6 +613,37 @@ pre {
   border: 1px solid var(--line);
   color: var(--dim);
   font-size: 13px;
+}
+/* Fit the entire image, including the corners. Only the explicit expand
+   button may increase the picture beyond the source dimensions. */
+#screen .picture {
+  position: relative;
+  width: min(100cqw - 12px, (100cqh - 12px) * var(--ratio));
+  aspect-ratio: var(--ratio);
+  pointer-events: none;
+}
+#shell:not(.wideVideo) #screen .picture {
+  max-width: var(--natural);
+}
+#screen .videoPointer {
+  position: absolute;
+  margin: -2px 0 0 -2px;
+  transform-origin: 2px 2px;
+  pointer-events: none;
+}
+#screen .videoPointer svg {
+  display: block;
+  width: 21px;
+  height: 21px;
+  fill: white;
+  stroke: #151515;
+  stroke-width: 1.6;
+  filter: drop-shadow(0 1px 1px #0005);
+}
+@media (prefers-reduced-motion: no-preference) {
+  #screen .videoPointer {
+    transition: top 140ms ease-out, left 140ms ease-out;
+  }
 }
 #screen video,
 #screen canvas {
@@ -627,9 +661,6 @@ pre {
   flex: 1;
   max-height: none;
   max-width: none;
-}
-.wideVideo #screen .stage {
-  cursor: zoom-out;
 }
 .docked .wideVideo #screen {
   margin-top: 30px;

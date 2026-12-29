@@ -24,15 +24,25 @@ export function inspect(index, encoded) {
       'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]',
     );
   if (unsafe()) return null;
-  const highlight = el => {
-    el.animate(
-      [
-        { outline: '3px solid #387ee8', outlineOffset: '3px' },
-        { outline: '3px solid #387ee8', outlineOffset: '3px', offset: 0.8 },
-        { outline: '3px solid transparent', outlineOffset: '3px' },
-      ],
-      1100,
-    );
+  // Report the position in the visible viewport without selecting text,
+  // changing focus or painting into the page. Leave visible targets in place.
+  const point = target => {
+    const owner = target.startContainer?.parentElement || target;
+    for (const r of target.getClientRects()) {
+      const x = Math.max(0, r.left),
+        y = Math.max(0, r.top);
+      const w = Math.min(innerWidth, r.right) - x,
+        h = Math.min(innerHeight, r.bottom) - y;
+      if (w <= 0 || h <= 0) continue;
+      const px = x + Math.min(w * 0.65, 180),
+        py = y + Math.min(h * 0.8, 22);
+      // A rect can be inside the viewport yet hidden in a nested scroller.
+      if (owner.contains(document.elementFromPoint(px, py))) return [px / innerWidth, py / innerHeight];
+    }
+    return null;
+  };
+  const reveal = el => {
+    if (!point(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   };
   const searchField = el => {
     const form = el.form;
@@ -63,7 +73,7 @@ export function inspect(index, encoded) {
       return;
     return { kind: 'siteSearch', label: '站内搜索', el, name: el.name, href: form.action };
   };
-  let focus;
+  let focus, pointer;
   const body = document.querySelector('main,[role=main],article,.document') || document.body;
   if (!body) return null;
   if (index === -2) {
@@ -83,19 +93,18 @@ export function inspect(index, encoded) {
       range.setStart(node, pos);
       range.setEnd(node, pos + term.length);
       if (!range.getClientRects().length) continue;
-      node.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' });
-      const rect = range.getBoundingClientRect();
-      if (rect.bottom < 0 || rect.top >= innerHeight)
-        scrollBy({ top: rect.top - innerHeight / 2, behavior: 'instant' });
-      const result = range.getBoundingClientRect();
-      if (
-        result.top >= innerHeight ||
-        result.bottom < 0 ||
-        range.toString().toLowerCase() !== term.toLowerCase()
-      )
-        return null;
-      getSelection().removeAllRanges();
-      getSelection().addRange(range);
+      if (!point(range)) {
+        reveal(node.parentElement);
+        const r = range.getBoundingClientRect();
+        const delta = (start, end, size) => (start < 0 ? start - 16 : end > size ? end - size + 16 : 0);
+        scrollBy({
+          top: delta(r.top, r.bottom, innerHeight),
+          left: delta(r.left, r.right, innerWidth),
+          behavior: 'instant',
+        });
+      }
+      pointer = point(range);
+      if (!pointer || range.toString().toLowerCase() !== term.toLowerCase()) return null;
       focus = node.parentElement;
       break;
     }
@@ -106,11 +115,9 @@ export function inspect(index, encoded) {
     if (old?.kind === 'siteSearch') {
       const fresh = searchField(old.el);
       if (!term || !old.el.isConnected || fresh?.href !== old.href || fresh?.name !== old.name) return null;
-      old.el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      old.el.focus({ preventScroll: true });
+      reveal(old.el);
       old.el.value = term;
-      highlight(old.el);
-      return { matched: old.el.value === term && old.el.checkValidity() };
+      return { matched: old.el.value === term && old.el.checkValidity(), pointer: point(old.el) };
     }
     if (
       !old ||
@@ -121,9 +128,8 @@ export function inspect(index, encoded) {
     )
       return null;
     if (old.kind === 'follow') {
-      old.el.scrollIntoView({ block: 'center', behavior: 'instant' });
-      highlight(old.el);
-      return { matched: old.el.isConnected && old.el.href === old.href };
+      reveal(old.el);
+      return { matched: old.el.isConnected && old.el.href === old.href, pointer: point(old.el) };
     }
     if (old.kind === 'expand') {
       const box = old.el.parentElement;
@@ -135,10 +141,10 @@ export function inspect(index, encoded) {
       focus = target(old.el);
       if (!visible(focus)) return null;
     } else return null;
-    focus.scrollIntoView({ block: 'start', behavior: 'instant' });
-    const bounds = focus.getBoundingClientRect();
-    if (bounds.top >= innerHeight || bounds.bottom < 0) return null;
-    highlight(focus);
+    const anchor = old.kind === 'expand' ? old.el : focus;
+    reveal(anchor);
+    pointer = point(anchor);
+    if (!pointer) return null;
   }
   const nodes = [];
   for (const el of document.querySelectorAll('form input')) {
@@ -157,6 +163,7 @@ export function inspect(index, encoded) {
   globalThis.galamaNodes = nodes;
   const focused = focus && clean((focus.innerText?.length > 80 ? focus : focus.parentElement)?.innerText);
   return {
+    pointer,
     title: clean(document.title).slice(0, 160),
     body: body.innerText.slice(0, 160000),
     focused: focused?.slice(0, 3500),

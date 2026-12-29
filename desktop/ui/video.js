@@ -11,13 +11,15 @@ export function createViewer(jobAction) {
   const video = element('video'),
     canvas = element('canvas'),
     text = span('正在连接画面…');
-  const stage = element('div', 'stage', text, canvas, video);
+  const pointer = element('span', 'videoPointer', svg('cursor'));
+  const picture = element('div', 'picture', canvas, video, pointer);
+  const stage = element('div', 'stage', text, picture);
   video.muted = true;
   video.autoplay = true;
   video.playsInline = true;
   video.disablePictureInPicture = true;
   video.setAttribute('aria-label', '本机操作实时画面');
-  canvas.hidden = video.hidden = true;
+  picture.hidden = pointer.hidden = canvas.hidden = video.hidden = true;
   let active,
     job,
     timer,
@@ -30,7 +32,6 @@ export function createViewer(jobAction) {
     large = !large;
     layout();
   });
-  stage.ondblclick = () => zoom.click();
   const fold = icon('down', '收起画面', () => {
     folded = !folded;
     large = false;
@@ -64,16 +65,34 @@ export function createViewer(jobAction) {
     if (canvas.width) canvas.width = 0;
     text.hidden = false;
     if (text.textContent !== message) text.textContent = message;
-    video.hidden = canvas.hidden = true;
+    picture.hidden = pointer.hidden = video.hidden = canvas.hidden = true;
     box.classList.remove('streaming');
   }
-  function draw(image) {
+  // Coordinates belong to this frame, never to the desktop. Anchoring the
+  // pointer to the fitted picture keeps the tip aligned through letterboxing.
+  function position(point) {
+    pointer.hidden = !(
+      Array.isArray(point) &&
+      point.length === 2 &&
+      point.every(n => Number.isFinite(n) && n >= 0 && n <= 1)
+    );
+    if (pointer.hidden) return;
+    const [x, y] = point;
+    pointer.style.left = x * 100 + '%';
+    pointer.style.top = y * 100 + '%';
+    pointer.style.transform = 'scale(' + (x > 0.94 ? -1 : 1) + ',' + (y > 0.93 ? -1 : 1) + ')';
+  }
+  function draw(image, point) {
     if (canvas.width !== image.width || canvas.height !== image.height) {
       canvas.width = image.width;
       canvas.height = image.height;
+      picture.style.setProperty('--ratio', image.width / image.height);
+      picture.style.setProperty('--natural', image.width + 'px');
     }
     const ctx = canvas.getContext('2d', { alpha: false });
     ctx.drawImage(image, 0, 0);
+    position(point);
+    picture.hidden = false;
     text.hidden = true;
     if (!since) {
       canvas.hidden = false;
@@ -118,7 +137,7 @@ export function createViewer(jobAction) {
         const image = await createImageBitmap(new Blob([result.bytes], { type: 'image/jpeg' }));
         try {
           if (!usable()) return;
-          draw(image);
+          draw(image, result.pointer);
           since = result.sequence;
         } finally {
           image.close();

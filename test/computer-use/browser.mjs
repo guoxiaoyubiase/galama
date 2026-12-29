@@ -81,6 +81,7 @@ app.whenReady().then(async () => {
     const job = { id: 'web', space: 'public', kind: 'computer', payload };
     const current = () => engine.previews.current(job.space, engine.control?.snapshot());
     const frames = new Set();
+    const positions = new Set();
     let done = false;
     const run = runComputer({
       engine,
@@ -102,11 +103,19 @@ app.whenReady().then(async () => {
       assert.ok(f.sequence > since);
       since = f.sequence;
       assert.equal(f.bytes.readUInt16BE(), 0xffd8);
+      if (f.pointer) {
+        assert.equal(f.pointer.length, 2);
+        assert.ok(f.pointer.every(n => n >= 0 && n <= 1));
+        positions.add(f.pointer.join(','));
+      }
       frames.add(createHash('sha256').update(f.bytes).digest('hex'));
     }
     const result = await run;
     assert.ok(!result.attention, result.summary);
     assert.ok(frames.size >= 2, 'expected changing browser frames, received ' + frames.size);
+    assert.ok(positions.size >= 2, 'expected two cursor positions, got ' + positions.size);
+    assert.ok(!JSON.stringify(result).includes('"pointer":'));
+    console.log('PASS local viewport cursor positions', positions.size);
     assert.deepEqual(await engine.previews.pull(ref, current), { hidden: true });
     assert.equal(BaseWindow.getAllWindows().length, 0);
     console.log('PASS distinct live browser frames', frames.size, 'and disposal');

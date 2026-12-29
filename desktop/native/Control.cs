@@ -193,7 +193,13 @@ internal sealed class WindowTarget
     private int scanned;
     private string fingerprint;
     private readonly StringBuilder state = new StringBuilder();
-    internal volatile ControlTarget LastAction;
+    private volatile ControlTarget lastAction;
+
+    internal System.Windows.Rect PointerBounds()
+    {
+        ControlTarget item = lastAction;
+        return item == null ? System.Windows.Rect.Empty : item.Bounds;
+    }
 
     private static void Require(bool ok)
     {
@@ -332,7 +338,7 @@ internal sealed class WindowTarget
             !Regex.IsMatch(body, ControlTarget.Sensitive+@"|[\u0000-\u001f]", Options));
         used[item.Label] = true;
         item.Perform(item.Kind, click ? item.Label : body);
-        LastAction=item;
+        lastAction = item;
         if (!click)
         {
             written.Add(item, body);
@@ -358,6 +364,12 @@ internal sealed class BlankDraft
     private readonly int pid;
     private readonly long birth;
     private bool used;
+    private volatile bool written;
+
+    internal System.Windows.Rect PointerBounds()
+    {
+        return written ? editor.Current.BoundingRectangle : System.Windows.Rect.Empty;
+    }
 
     internal BlankDraft(AutomationElement target, Process owner)
     {
@@ -469,7 +481,7 @@ internal sealed class BlankDraft
         // message returns. Poll the readback only, never repeat the write.
         for (int i=0; i<10; i++)
         {
-            if (Read() == body) return;
+            if (Read() == body) { written = true; return; }
             Thread.Sleep(50);
         }
         throw new InvalidOperationException("draft readback mismatch");
@@ -498,50 +510,37 @@ internal sealed class WindowPreview
     private static extern bool ClientToScreen(IntPtr hwnd, ref Point origin);
 
     public delegate IntPtr BoundWindow();
+    public delegate System.Windows.Rect BoundControl();
     private readonly BoundWindow source;
-    private readonly WindowTarget window;
-    private ControlTarget highlighted;
-    private readonly Stopwatch flash = new Stopwatch();
+    private readonly BoundControl control;
     private readonly AutoResetEvent request = new AutoResetEvent(false);
     private bool started;
 
-    public WindowPreview(BoundWindow bound)
+    public WindowPreview(BoundWindow bound, BoundControl lastControl)
     {
         source = bound;
-    }
-    public WindowPreview(WindowTarget target) : this(target.PreviewHandle)
-    {
-        window=target;
+        control = lastControl;
     }
 
-    // UIA bounds are physical screen coordinates. Outline the real target
-    // on the viewer copy only. Do not move the mouse or paint on the app.
-    private void Highlight(IntPtr hwnd, System.Drawing.Bitmap image, int width, int height)
+    // Use the physical client area before DPI conversion, not JPEG pixels.
+    // Only a normalized point travels with the frame. The app, capture and
+    // system mouse are never modified to display a pointer.
+    private string Pointer(IntPtr hwnd, Rect client)
     {
-        if(window==null) return;
-        ControlTarget target=window.LastAction;
-        if (target==null) return;
-        if (target!=highlighted)
+        try
         {
-            highlighted=target;
-            flash.Reset();
-            flash.Start();
+            System.Windows.Rect bounds = control();
+            Point origin = new Point();
+            if (bounds.IsEmpty || bounds.Width<=0 || bounds.Height<=0 ||
+                !ClientToScreen(hwnd,ref origin)) return "";
+            double x = (bounds.Left-origin.X + Math.Min(bounds.Width*0.65, 180)) / client.Right;
+            double y = (bounds.Top-origin.Y + Math.Min(bounds.Height*0.75, 22)) / client.Bottom;
+            if (!(x>=0 && x<=1 && y>=0 && y<=1)) return "";
+            return String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F5},{1:F5}", x, y);
         }
-        if (flash.ElapsedMilliseconds>1650) return;
-        Point origin=new Point();
-        if (!ClientToScreen(hwnd,ref origin)) return;
-        System.Windows.Rect bounds;
-        try { bounds=target.Bounds; }
-        catch (ElementNotAvailableException) {return;}
-        if (bounds.IsEmpty || bounds.Width<=0 || bounds.Height<=0) return;
-        double sx=(double)width/image.Width, sy=(double)height/image.Height;
-        int x=(int)Math.Round((bounds.Left-origin.X)*sx);
-        int y=(int)Math.Round((bounds.Top-origin.Y)*sy);
-        int w=(int)Math.Round(bounds.Width*sx), h=(int)Math.Round(bounds.Height*sy);
-        if (x<0 || y<0 || x+w>width+1 || y+h>height+1) return;
-        using (var g=System.Drawing.Graphics.FromImage(image))
-        using (var pen=new System.Drawing.Pen(System.Drawing.Color.FromArgb(50,123,233),Math.Max(2,width/440)))
-            g.DrawRectangle(pen,x-1,y-1,w+1,h+1);
+        catch (ElementNotAvailableException) { return ""; }
+        catch (InvalidOperationException) { return ""; }
+        catch (COMException) { return ""; }
     }
 
     // The frontend has at most one frame in flight. A hidden page makes no
@@ -614,7 +613,7 @@ internal sealed class WindowPreview
                 for (int y=0; y<height && !changed; y+=Math.Max(1,height/32))
                     changed = original.GetPixel(x,y).ToArgb() != first;
             if (!changed) return "";
-            Highlight(hwnd,original,width,height);
+            string pointer = Pointer(hwnd, box);
             double scale = Math.Min(1.0, Math.Min(1152.0 / width, 864.0 / height));
             using (var jpeg = new MemoryStream())
             {
@@ -630,7 +629,7 @@ internal sealed class WindowPreview
                     }
                 }
                 else original.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
-                return jpeg.Length <= 750000 ? Convert.ToBase64String(jpeg.ToArray()) : "";
+                return jpeg.Length <= 750000 ? pointer + "|" + Convert.ToBase64String(jpeg.ToArray()) : "";
             }
         }
     }
@@ -692,7 +691,7 @@ internal static class Desktop
         if (Console.ReadLine() != "ALLOW") return;
         string status = window.Observe();
         if (status == "READY") throw new InvalidOperationException();
-        WindowPreview preview = new WindowPreview(window);
+        WindowPreview preview = new WindowPreview(window.PreviewHandle, window.PointerBounds);
         Output(status);
         for (int step=0, scans=0;;)
         {
@@ -720,7 +719,7 @@ internal static class Desktop
             {
                 BlankDraft draft = BlankDraft.Start();
                 Output("READY|write:"+Encode("空白记事本"));
-                WindowPreview preview = new WindowPreview(draft.PreviewHandle);
+                WindowPreview preview = new WindowPreview(draft.PreviewHandle, draft.PointerBounds);
                 string entry = preview.Command();
                 if (entry == null || !entry.StartsWith("0|")) return;
                 draft.Write(Decode(entry.Substring(2)));

@@ -103,10 +103,13 @@ export async function openPublic(
   const size = { width: 1050, height: 780 };
   let owner,
     painted,
+    pointer,
+    generation = 0,
     sequence = 0,
     ready = false,
     idle;
   function rest() {
+    generation++;
     clearTimeout(idle);
     painted = undefined;
     if (!web.isDestroyed() && web.isPainting()) web.stopPainting();
@@ -125,7 +128,7 @@ export async function openPublic(
     owner.contentView.addChildView(view);
     web.setFrameRate(12);
     web.on('paint', (_event, _dirty, image) => {
-      if (ready && !image.isEmpty()) {
+      if (ready && web.isPainting() && !image.isEmpty()) {
         painted = image;
         sequence++;
       }
@@ -178,24 +181,48 @@ export async function openPublic(
     url,
     origin,
     hostname,
-    expose() {
-      if (ready || web.isDestroyed()) return;
+    expose(point) {
+      if (web.isDestroyed()) return;
       ready = true;
+      // A text lookup can change the pointer without causing a new paint.
+      if (point !== undefined) {
+        pointer = point;
+        sequence++;
+      }
     },
-    frame(since) {
+    async frame(since) {
       if (!ready || web.isDestroyed()) return { waiting: true };
       clearTimeout(idle);
       idle = setTimeout(rest, 900);
       if (!web.isPainting()) web.startPainting();
       if (!painted) {
+        // A static page may send only empty paint events after an idle
+        // interval. Read the approved offscreen viewport once. Never let
+        // an old page's delayed readback cross navigation or disposal.
+        const epoch = generation;
         web.invalidate();
-        return { waiting: true };
+        if (!painted) {
+          const first = await bounded(
+            () => web.capturePage(undefined, { stayHidden: true, stayAwake: true }),
+            700,
+          ).catch(() => null);
+          if (epoch !== generation || !ready || web.isDestroyed()) return { waiting: true };
+          if (!painted && first && !first.isEmpty()) {
+            painted = first;
+            sequence++;
+          }
+          if (!painted) return { waiting: true };
+        }
       }
       if (since === sequence) return { same: true };
       const image =
-        painted.getSize().width > 1200 ? painted.resize({ width: 1200, quality: 'good' }) : painted;
+        painted.getSize().width > size.width
+          ? painted.resize({ width: size.width, quality: 'good' })
+          : painted;
       const bytes = image.toJPEG(80);
-      return bytes.length && bytes.length < 1024 * 1024 ? { sequence, bytes } : { unavailable: true };
+      return bytes.length && bytes.length < 1024 * 1024
+        ? { sequence, bytes, pointer }
+        : { unavailable: true };
     },
     article() {
       return this.inspect(extract);
@@ -207,6 +234,7 @@ export async function openPublic(
       signal.throwIfAborted();
       const destination = validate(next, origin);
       ready = false;
+      pointer = undefined;
       rest();
       try {
         await bounded(() => web.loadURL(destination), 24000);

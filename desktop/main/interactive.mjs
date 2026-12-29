@@ -81,7 +81,8 @@ export async function interactive(context, request, signal, progress) {
     signal.throwIfAborted();
     if (beforeNavigation) {
       ensure(host.current() === current && page?.matched, '网页元素未能回读，未继续访问。');
-      // Keep the actual focused control visible before navigation replaces it.
+      // Show the verified control before navigation replaces it.
+      host.expose(page.pointer);
       await delay(480, undefined, { signal });
       return;
     }
@@ -101,7 +102,7 @@ export async function interactive(context, request, signal, progress) {
         .join('\n');
     }
     ensure(![page.title, page.body, page.focused || ''].some(sensitive), '网页可能含敏感信息，已停止。');
-    host.expose();
+    host.expose(page.pointer);
     return page;
   }
   async function observe(index, term) {

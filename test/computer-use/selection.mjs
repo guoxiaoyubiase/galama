@@ -47,6 +47,7 @@ try {
     assert.equal(before, shared);
     assert.ok(before.bytes?.length > 500, JSON.stringify({ empty: before.unavailable }));
     assert.equal(before.bytes.readUInt16BE(), 0xffd8);
+    assert.equal(before.pointer, undefined, 'no guessed pointer before the first operation');
     const stale = (await session.observe()).choices[0];
     const { choices } = await session.observe('新目标', true);
     assert.ok(choices.every(c => !['主题', '忽略', '同步数据'].includes(c.label)));
@@ -63,12 +64,19 @@ try {
     assert.ok(after.sequence >= before.sequence + 2);
     assert.equal(after.bytes.readUInt16BE(), 0xffd8);
     assert.ok(!after.bytes.equals(before.bytes));
+    const [x, y] = after.pointer;
+    assert.ok(
+      x > 0 && x < 0.86 && y > 0.01 && y < 0.08,
+      'tip must fall in the first field: ' + after.pointer,
+    );
+    assert.deepEqual((await session.frame()).pointer, after.pointer);
+    assert.ok(!('pointer' in (await session.observe())), 'the planner must not receive coordinates');
     console.log('PASS window video', before.bytes.length, after.bytes.length, 'bytes, independent readback');
     assert.deepEqual(await win.read(), ['窗口选择测试', '', 0, 0, 0, 1, 0]);
     await win.paint('BLANK');
-    assert.ok((await session.frame()).unavailable, 'image must be withheld when hidden');
+    assert.deepEqual(await session.frame(), { unavailable: true }, 'hide both image and cursor');
     await win.paint('NORMAL');
-    assert.ok((await session.frame()).bytes);
+    assert.deepEqual((await session.frame()).pointer, after.pointer);
     await win.paint('SLOW');
     const stalled = session.frame();
     await win.capturing();

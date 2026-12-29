@@ -141,9 +141,14 @@ function exchange(exe, signal, mode = 'pick') {
     if (line.startsWith('FRAME|')) {
       if (!video) return;
       clearTimeout(video.timer);
+      const split = line.indexOf('|', 6);
       video.resolve(
-        line.length > 6 && line.length <= 1000006
-          ? { sequence: ++sequence, bytes: Buffer.from(line.slice(6), 'base64') }
+        split >= 6 && split <= 24 && line.length > split + 1 && line.length <= split + 1000001
+          ? {
+              sequence: ++sequence,
+              bytes: Buffer.from(line.slice(split + 1), 'base64'),
+              pointer: split === 6 ? undefined : line.slice(6, split).split(',').map(Number),
+            }
           : { unavailable: true },
       );
       video = undefined;

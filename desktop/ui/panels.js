@@ -431,7 +431,7 @@ function settings(ui, { add }) {
         : '请设置当前 Windows 用户环境变量 OPENAI_API_KEY，完全退出 ZCode 后重新启动。请勿把密钥发到聊天里。',
     ),
     para(
-      '小狐娘 0.5.0　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
+      '小狐娘 0.5.1　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
     ),
   );
 }

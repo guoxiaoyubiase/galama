@@ -1,10 +1,12 @@
-# Galama 0.5.0 验收与复测
+# Galama 0.5.1 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-## 0.5.0 的双工与视频测试
+## 0.5.1 的双工与视频测试
+
+- 默认预览保留整幅画面。检查操作前没有虚构位置、操作后箭头对准真实目标、收起或画面不可用时清除指针。分别验证双击不改变画幅、按钮手动放大，以及文字查找无选区、可见元素不重新居中。演示录像只记录默认视图，另做手动缩放测试。
 
 - 用同一个 WinForms 程序运行 .NET 3.5 和 4.x 测试。把独立进程创建的窗口作为目标，拒绝同名、部分标题、取消授权和过期控件。比较输入前后的 JPEG 字节并回读原控件。隐藏窗口后检查只返回无画面状态，恢复后重新取帧。让目标进程故意停顿 3 秒，验证超时、恢复、停止和单个未完成请求的上限。
 - 打包版在主对话调用真实 `gpt-6-luna`。切换到「详情」并填写标题后发文字暂停。改口后勾选、取消勾选、选中方向、填写内容并点击预览。独立读取测试进程的字段、选择状态和点击次数，确认 7 步真实生效，原目标不再执行。
@@ -14,7 +16,7 @@
 
 ## 其他验收记录
 
-下表保留历次版本的专项测试。面向 0.5.0 的新验收见上节，历次在线专项不代表每次发版都重跑全部付费场景。
+下表保留历次版本的专项测试。面向 0.5.1 的新验收见上节，历次在线专项不代表每次发版都重跑全部付费场景。
 
 | 范围 | 检查内容 |
 | --- | --- |
@@ -60,7 +62,7 @@ python test/computer-use/documents.py -v
 node test/computer-use/native.mjs
 node test/computer-use/selection.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.0-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.1-x64').Path
 node test/provider.mjs
 node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --recovery --wide --shortcut
 & (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
@@ -102,7 +104,9 @@ node test/zcode.accept.mjs --live --browse
 node test/zcode.accept.mjs --live --work --shortcut --wide
 ```
 
-要单独复测浏览器，用独立的 Electron 44 可执行程序执行 `electron.exe test/computer-use/browser.mjs --live`，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
+用独立的 Electron 44 可执行程序运行 `electron.exe test/computer-use/viewport.mjs` 可在本地检查指针位置、选区、滚动和嵌套滚动框。加 `--force-device-scale-factor=1.5` 等参数可复测不同缩放比例。已在 100%、125%、150%、200% 下跑通。默认的桌面验收保持原画幅，使用 `--stream-stop` 时单独测试双击、放大按钮、收起和重连。
+
+运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
 ## 验证边界
 

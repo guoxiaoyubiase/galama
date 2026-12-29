@@ -14,7 +14,7 @@ import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 

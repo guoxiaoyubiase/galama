@@ -800,6 +800,11 @@ async function playing(name, exercise = false) {
   const box = frame.locator('#screen');
   const media = box.locator('video');
   await media.waitFor({ timeout: 22000 });
+  const pointer = box.locator('.videoPointer');
+  if (name === 'control-realtime' || name === 'web-find') {
+    await pointer.waitFor({ timeout: 4500 });
+    await sleep(180);
+  }
   const status = await media.evaluate(v => ({
     playing: !v.paused && v.readyState >= 2,
     width: v.videoWidth,
@@ -812,25 +817,63 @@ async function playing(name, exercise = false) {
   assert.equal(status.tracks, 1);
   assert.equal(status.audio, 0);
   assert.ok(status.frames > 0);
+  const layout = await media.evaluate(v => {
+    const rect = v.getBoundingClientRect();
+    const stage = v.closest('.stage').getBoundingClientRect();
+    const tip = v.parentElement.querySelector('.videoPointer');
+    const point = tip.getBoundingClientRect();
+    return {
+      width: rect.width,
+      height: rect.height,
+      fits:
+        rect.top >= stage.top &&
+        rect.left >= stage.left &&
+        rect.right <= stage.right &&
+        rect.bottom <= stage.bottom,
+      expanded: !!v.closest('.wideVideo'),
+      cursor: tip.hidden
+        ? null
+        : [(point.left + 2 - rect.left) / rect.width, (point.top + 2 - rect.top) / rect.height],
+    };
+  });
+  assert.ok(layout.fits && layout.width > 100 && layout.height > 80, JSON.stringify(layout));
+  assert.ok(Math.abs(layout.width - (layout.height * status.width) / status.height) < 1);
+  if (!name.endsWith('-narrow')) {
+    assert.ok(!layout.expanded);
+    assert.ok(layout.width <= status.width + 1 && layout.height <= status.height + 1);
+  }
+  if (name === 'control-realtime') {
+    const [x, y] = layout.cursor;
+    assert.ok(x > 0 && x < 0.86 && y > 0.01 && y < 0.08, 'cursor must point at the title field');
+  }
+  if (name === 'web-find') assert.ok(layout.cursor.every(n => n > 0 && n < 1));
+  if (name === 'web-realtime' || name === 'browsing') assert.equal(layout.cursor, null);
+  console.log('PASS full frame and local cursor', name, JSON.stringify(layout));
   console.log('PASS real local video', name, status);
   await shoot(name);
   if (exercise) {
     const before = await media.boundingBox();
+    await box.locator('.stage').dblclick();
+    assert.deepEqual(await media.boundingBox(), before, 'double click must not change framing');
     await button(box, '放大画面').click();
     assert.ok((await media.boundingBox()).height > before.height);
     await shoot(name + '-expanded');
     await button(box, '还原画面').click();
+    assert.deepEqual(await media.boundingBox(), before);
     await button(box, '收起画面').click();
     assert.ok(await media.isHidden());
+    assert.ok(await pointer.isHidden());
     assert.ok(
       await box.evaluate(n => !n.querySelector('video').srcObject && !n.querySelector('canvas').width),
     );
     await button(box, '展开画面').click();
     await media.waitFor({ timeout: 10000 });
   }
+  return [layout.width, layout.height];
 }
 async function videoCleared() {
   await frame.locator('#screen').waitFor({ state: 'hidden' });
+  assert.ok(await frame.locator('#screen .videoPointer').evaluate(n => n.hidden));
   assert.ok(
     await frame
       .locator('#screen')
@@ -884,14 +927,14 @@ async function duplexWindow() {
     await shoot('control-window-confirm');
     assert.ok(await frame.locator('#screen').isHidden());
     await button(bar, '允许此窗口').click();
-    await playing('control-before');
+    const size = await playing('control-before');
     await bar.getByText('电脑操作 · 已核实 2 步', { exact: true }).waitFor({ timeout: 70000 });
     const area = frame.locator('#text');
     await area.fill('暂停');
     await area.press('Enter');
     await button(bar, '继续').waitFor();
     assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
-    await playing('control-realtime', true);
+    assert.deepEqual(await playing('control-realtime', flag('stream-stop')), size);
     if (flag('stream-stop')) {
       await reconnectVideo('window');
       await win.paint('BLANK');
@@ -900,6 +943,7 @@ async function duplexWindow() {
         .getByText(/暂时无法读取/)
         .waitFor({ timeout: 6000 });
       assert.ok(await frame.locator('#screen video').isHidden());
+      assert.ok(await frame.locator('#screen .videoPointer').evaluate(n => n.hidden));
       await shoot('window-withheld');
       await win.paint('NORMAL');
       await playing('window-returned');
@@ -975,7 +1019,7 @@ async function duplexWeb() {
   await button(liveBar, '暂停').click();
   const resume = button(liveBar, '继续');
   await resume.waitFor();
-  await playing('web-realtime', true);
+  const size = await playing('web-realtime', flag('stream-stop'));
   if (flag('stream-stop')) {
     await reconnectVideo('web');
     await area.press('Escape');
@@ -997,7 +1041,8 @@ async function duplexWeb() {
   await button(liveBar, '改口').click();
   const next = frame.locator('#amend textarea');
   await next.waitFor();
-  await next.fill('站内搜索「Django」，然后页内查找「Results」，引用该页第一条结果的原文。');
+  // The live site can return an empty list. The heading is still present.
+  await next.fill('站内搜索「Django」，然后页内查找「Results」，引用结果页的一句原文。若无搜索结果就引用空结果提示。');
   await shoot('web-edit');
   await next.press('Enter');
   await next.waitFor({ state: 'hidden' });
@@ -1006,7 +1051,9 @@ async function duplexWeb() {
   await frame.locator('.msg.user').filter({ hasText: 'Django' }).last().waitFor();
   await shoot('web-running');
   await liveBar.getByText('网页操作 · 已核实 1 步', { exact: true }).waitFor({ timeout: 75000 });
-  await playing('web-result-live');
+  assert.deepEqual(await playing('web-result-live'), size);
+  await liveBar.getByText('网页操作 · 已核实 2 步', { exact: true }).waitFor({ timeout: 55000 });
+  assert.deepEqual(await playing('web-find'), size);
   const output = await settled();
   await videoCleared();
   await shoot('web-delivered');
@@ -1180,6 +1227,7 @@ try {
     // Startup restoration can resize the first window after onboarding.
     await resize(1260, 816);
     await frame.locator('#rail').waitFor();
+    await frame.locator('#railBody[data-page=activity]').waitFor();
     await frame.getByRole('tab', { name: '自定义' }).click();
     await frame.locator('#rail .poses').waitFor();
     await shoot('customize');
