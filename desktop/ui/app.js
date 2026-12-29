@@ -1,5 +1,4 @@
 import { needed, permissions } from '../shared/labels.mjs';
-import { loadArt } from './art.js';
 import { createMini } from './mini.js';
 import { createThread } from './thread.js';
 import { trackReading } from './reading.js';
@@ -64,6 +63,7 @@ let state,
   lastSpace = '',
   queued = false,
   fetching = false,
+  firstRetry,
   cursor,
   scrollTo;
 let sending = false,
@@ -279,12 +279,24 @@ async function refresh() {
     do {
       queued = false;
       const position = cursor;
-      const data = await act('snapshot', {
-        count: 90,
-        cursor: position,
-        fileCount: showFiles,
-        pastCount: showPast,
-      });
+      let data;
+      try {
+        data = await act('snapshot', {
+          count: 90,
+          cursor: position,
+          fileCount: showFiles,
+          pastCount: showPast,
+        });
+      } catch (error) {
+        if (state) throw error;
+        // The host may be restarting as the view mounts. Retry only the
+        // first read, never a send. Keep the update listener and retry UI live.
+        const alert = $('alert');
+        alert.hidden = false;
+        alert.replaceChildren('尚未连接到小狐娘。', btn('重新连接', null, refresh, 'linkButton'));
+        firstRetry ??= setTimeout(safely(refresh), queued ? 0 : 900);
+        return;
+      }
       if (position !== cursor) {
         queued = true;
         continue;
@@ -298,6 +310,10 @@ async function refresh() {
       if (changed || data.attachment?.id !== attachment?.id) {
         attachment = data.attachment;
         attach();
+      }
+      if (!state) {
+        clearTimeout(firstRetry);
+        $('compose').inert = false;
       }
       state = data;
       live.render(state);
@@ -517,6 +533,7 @@ async function renderPanel(p, update = false) {
   }
 }
 function setup() {
+  $('compose').inert = true;
   const closeRail = icon('pane', '收起资料栏', hideRail);
   closeRail.id = 'railDismiss';
   $('railCorner').append(closeRail);
@@ -762,7 +779,4 @@ const ui = {
   hist,
 };
 const reading = mini ? null : trackReading(ui);
-safely(async () => {
-  await loadArt();
-  setup();
-})();
+safely(setup)();

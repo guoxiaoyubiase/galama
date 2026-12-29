@@ -969,7 +969,7 @@ async function duplexWindow() {
     assert.doesNotMatch(await info.innerText(), /private old entry|同步数据/);
     await shoot('control-paused');
     await send(
-      '改为勾选「区分大小写」，取消勾选「自动换行」，选中「向下」，在内容框填写「核对新目标」，最后点击「预览」。',
+      '改为勾选「区分大小写」，取消勾选「自动换行」，选中「向下」，在内容框填写「核对新目标」，最后依次点击「预览」和「下一页」。',
     );
     const summary = await settled();
     await videoCleared();
@@ -978,7 +978,8 @@ async function duplexWindow() {
       summary,
       /已切换到「详情」[\s\S]*已勾选「区分大小写」[\s\S]*已取消勾选「自动换行」[\s\S]*已选中「向下」[\s\S]*已点击「预览」/,
     );
-    assert.deepEqual(await win.read(), ['下周计划', '核对新目标', 1, 1, 1, 0, 1]);
+    assert.match(summary, /已点击「预览」[\s\S]*已点击「下一页」/);
+    assert.deepEqual(await win.read(), ['下周计划', '核对新目标', 2, 1, 1, 0, 1]);
     assert.ok(
       await frame
         .locator('.msg')
@@ -986,7 +987,7 @@ async function duplexWindow() {
         .evaluate(n => n.classList.contains('assistant')),
     );
     console.log(
-      'PASS exact approved target, pause after 2 steps, text change, 7 verified native effects and external WinForms state',
+      'PASS exact approved target, pause after 2 steps, text change, 8 verified native effects and external WinForms state',
     );
   } finally {
     await win.close();
@@ -1042,7 +1043,9 @@ async function duplexWeb() {
   const next = frame.locator('#amend textarea');
   await next.waitFor();
   // The live site can return an empty list. The heading is still present.
-  await next.fill('站内搜索「Django」，然后页内查找「Results」，引用结果页的一句原文。若无搜索结果就引用空结果提示。');
+  await next.fill(
+    '站内搜索「Django」，然后页内查找「Results」，引用结果页的一句原文。若无搜索结果就引用空结果提示。',
+  );
   await shoot('web-edit');
   await next.press('Enter');
   await next.waitFor({ state: 'hidden' });

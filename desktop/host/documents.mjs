@@ -13,7 +13,7 @@ const main = 'application/vnd.openxmlformats-officedocument.';
 const types = { note: '.txt', word: '.docx', sheet: '.xlsx' };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
-export function printable(value, limit = 12000) {
+function printable(value, limit = 12000) {
   ensure(
     typeof value === 'string' && value.trim() && value.length <= limit,
     '请填写内容，最多 ' + limit + ' 字',
@@ -374,7 +374,7 @@ export async function createDocument(dir, record, body) {
   return receipt;
 }
 
-export async function verifyDocument(dir, receipt) {
+async function verifyDocument(dir, receipt) {
   const path = await checkedPath(dir, receipt, false);
   const file = await lstat(path);
   ensure(

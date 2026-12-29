@@ -13,6 +13,29 @@ export function namedWindow(goal) {
 const risky =
   /(?:密码|秘钥|口令|密钥|验证码|凭据|令牌|个人身份|身份证|银行卡|支付|付款|转账|交易|下单|购买|登录|登陆|注册|授权|删除|卸载|安装|重置|下载|上传|提交|转发|发送|群发|发帖|发布到|粘贴板|剪贴板|快捷键|改注册表|终端|命令行|运行脚本|执行命令|powershell|api[_ -]?key|sign[ -]?in|log[ -]?in|sign[ -]?up|\b(?:password|secret|credential|token|pin|otp|payment|pay|submit|share|send|publish|post|upload|download|install|delete|remove|checkout|purchase|transfer|clipboard|terminal|cmd|shell|runas)\b)/iu;
 const prohibited = s => sensitive(s) || risky.test(s.normalize('NFKC').replace(/[\u200b-\u200f\ufeff]/g, ''));
+
+// Only extend an explicit control verb. Never split a field value, use page
+// text as an instruction, or scan past a new clause to find another name.
+function controlList(source, match, label, quoted, target) {
+  const names = !quoted && target === 'window' ? label.split(/\s*(?:以及|和)\s*/u) : [label];
+  const tail = source.slice(match.index + match[0].length);
+  const more =
+    /\s*(?:按钮|标签页|复选框|单选项|链接)?\s*(?:、|以及|和|及|\band\b)\s*(?:[「“"‘]([^」”"’\n]+)[」”"’]|([\p{L} ]{1,32}?)(?:按钮|标签页|复选框|单选项)?(?=[、。，,;；\n]|$))/giuy;
+  for (const item of tail.matchAll(more)) {
+    // A new verb starts its own clause. Bare names only apply to the
+    // restricted native controls, never to arbitrary link text.
+    if (
+      !item[1] &&
+      (target !== 'window' || /点击|切换|展开|勾选|选中|填写|输入|^(?:再|点|不|别)/u.test(item[2]))
+    )
+      break;
+    const name = (item[1] || item[2]).trim();
+    if (!name) break;
+    names.push(name);
+  }
+  return names.filter(Boolean);
+}
+
 // Derive checks only from the approved text. Page content can never add an
 // action or increase a budget. Unknown phrasings still go to the operator.
 function readbackPlan({ target, goal }) {
@@ -37,7 +60,7 @@ function readbackPlan({ target, goal }) {
   // Read literal fields, quoted controls and explicitly named links. Never
   // treat text to be filled into a field as a second command.
   const actions =
-    /(填写|填入|输入(?!框)|填|写入?|切换到?|点击|展开|点|click(?: on)?)\s*(?:一下|该页的|页面上的|the )?\s*(?:[「“"‘]([^」”"’\n]+)[」”"’]|([^，。；、\n「“"‘]{1,130}?)\s*(?:页内链接|链接|按钮|标签页|link\b)|([\p{L} ]{1,30})(?=[。，,;；\n]|$))/giu;
+    /(填写|填入|输入(?!框)|填|写入?|切换到?|点击|展开|点|click(?: on)?)\s*(?:一下|该页的|页面上的|the )?\s*(?:[「“"‘]([^」”"’\n]+)[」”"’]|([^，。；、\n「“"‘]{1,130}?)\s*(?:页内链接|链接|按钮|标签页|link\b)|([\p{L} ]{1,30})(?=[、。，,;；\n]|$))/giu;
   for (const m of source.matchAll(actions)) {
     if (!affirmative(countText, m.index)) continue;
     const kind = /^(?:填|输入|写)/.test(m[1]) ? 'fill' : m[1].startsWith('切换') ? 'tab' : 'click';
@@ -51,11 +74,15 @@ function readbackPlan({ target, goal }) {
         .match(
           /(标题|主题|关键词|关键字|筛选|搜索|查找内容|查找|描述|摘要|备注|正文|内容|名称|title|subject|keywords?|filter|search|find|description|summary|notes?|body|content|name)[」”"’]?\s*(?:输入框|文本框|框|栏|字段)?(?:中|内|里)?\s*$/iu,
         )?.[1];
-    if (label) named.push({ kind, label, index: m.index, ...(field ? { field } : {}) });
+    if (!label) continue;
+    if (kind === 'fill') named.push({ kind, label, index: m.index, ...(field ? { field } : {}) });
+    else
+      for (const name of controlList(source, m, label, m[2], target))
+        named.push({ kind, label: name, index: m.index });
   }
   if (target === 'window') {
     const switches =
-      /(取消勾选|取消选中|勾选|选中|选择单选项|uncheck|check|select)\s*(?:复选框|单选项)?\s*(?:[「“"]([^」”"\n]+)[」”"]|([\p{L} ]{1,32})(?=[。，,;；\n]|$))/giu;
+      /(取消勾选|取消选中|勾选|选中|选择单选项|uncheck|check|select)\s*(?:复选框|单选项)?\s*(?:[「“"]([^」”"\n]+)[」”"]|([\p{L} ]{1,32})(?=[、。，,;；\n]|$))/giu;
     for (const m of source.matchAll(switches)) {
       if (!affirmative(countText, m.index)) continue;
       const kind = /^(?:取消|uncheck)/i.test(m[1])
@@ -63,7 +90,8 @@ function readbackPlan({ target, goal }) {
         : /^(?:选中|选择单选项|select)$/i.test(m[1])
           ? 'select'
           : 'check';
-      named.push({ kind, label: (m[2] || m[3]).trim(), index: m.index });
+      for (const name of controlList(source, m, (m[2] || m[3]).trim(), m[2], target))
+        named.push({ kind, label: name, index: m.index });
     }
   }
   if (target === 'browser') named.push(...webInputs(source));
@@ -110,7 +138,6 @@ function eligible(choice, checks) {
   if (explicit.has(choice.kind) || explicit.has(next?.kind)) return !!next && isReceipt(choice, next);
   if (checks.clicks === 0 || checks.max === 0) return false;
   if (!next) return true;
-  if (choice.kind === 'fill') return next.kind === 'fill' || !checks.named.some(step => step.kind === 'fill');
   if (isReceipt(choice, next)) return true;
   if (checks.named.slice(1).some(step => isReceipt(choice, step))) return false;
   return checks.clicks !== checks.named.length && choice.kind !== next.kind;

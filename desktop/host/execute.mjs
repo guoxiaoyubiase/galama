@@ -4,14 +4,13 @@ import { runAssignment } from './rework.mjs';
 import { connected } from './worklines.mjs';
 import { contextualJob, synthesize } from './coordinator.mjs';
 import { runComputer } from './computer.mjs';
-import { prepareStep } from './actions.mjs';
 // Only committed, approved jobs can reach external effects. Final results
 // are written to the conversation that created them, even after navigation.
 import { columnIssue } from './documents.mjs';
 import { ensure, InputError } from '../shared/spec.mjs';
 import { address } from '../shared/policy.mjs';
 import { sensitive } from '../shared/content.mjs';
-import { materialize, formats, fmt } from './actions.mjs';
+import { prepareStep, materialize, formats, fmt } from './actions.mjs';
 import { watchStamp } from './files.mjs';
 
 export async function execute(engine, job, signal) {

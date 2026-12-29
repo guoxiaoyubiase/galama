@@ -12,7 +12,10 @@ export function windowServices(methods = {}) {
     });
     windows.set(id, client);
   }
-  const list = client => client.call('catalog', null, AbortSignal.timeout(10000));
+  function list(client, signal) {
+    const time = AbortSignal.timeout(10000);
+    return client.call('catalog', null, signal ? AbortSignal.any([signal, time]) : time);
+  }
   async function catalog(id) {
     const client = windows.get(id);
     ensure(client, pending);
@@ -20,7 +23,8 @@ export function windowServices(methods = {}) {
   }
   async function snapshot(root, signal, only) {
     for (const client of windows.values()) {
-      const items = await list(client).catch(() => []);
+      const items = await list(client, signal).catch(() => []);
+      signal?.throwIfAborted();
       if (!items.some(p => p.online && p.root === root)) continue;
       const time = AbortSignal.timeout(only ? 15000 : 120000);
       return client.call('snapshot', { root, only }, signal ? AbortSignal.any([signal, time]) : time);

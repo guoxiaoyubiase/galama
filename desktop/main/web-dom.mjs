@@ -44,6 +44,33 @@ export function inspect(index, encoded) {
   const reveal = el => {
     if (!point(el)) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
   };
+  // A visible paragraph can contain lines clipped by its own scroll panel.
+  // Move only the ancestors that actually clip the matched text, inside out.
+  const revealText = range => {
+    const delta = (start, end, size) => (start < 0 ? start : end > size ? end - size : 0);
+    const scrolls = value => value === 'auto' || value === 'scroll';
+    const parent = range.startContainer.parentElement;
+    for (let el = parent; el && el !== document.scrollingElement; el = el.parentElement) {
+      if (el.scrollHeight <= el.clientHeight && el.scrollWidth <= el.clientWidth) continue;
+      const style = getComputedStyle(el);
+      if (!scrolls(style.overflowY) && !scrolls(style.overflowX)) continue;
+      const box = el.getBoundingClientRect();
+      const r = range.getClientRects()[0];
+      const x = box.left + el.clientLeft,
+        y = box.top + el.clientTop;
+      el.scrollBy({
+        top: scrolls(style.overflowY) ? delta(r.top - y, r.bottom - y, el.clientHeight) : 0,
+        left: scrolls(style.overflowX) ? delta(r.left - x, r.right - x, el.clientWidth) : 0,
+        behavior: 'instant',
+      });
+    }
+    const r = range.getClientRects()[0];
+    scrollBy({
+      top: delta(r.top, r.bottom, innerHeight),
+      left: delta(r.left, r.right, innerWidth),
+      behavior: 'instant',
+    });
+  };
   const searchField = el => {
     const form = el.form;
     if (
@@ -93,18 +120,9 @@ export function inspect(index, encoded) {
       range.setStart(node, pos);
       range.setEnd(node, pos + term.length);
       if (!range.getClientRects().length) continue;
-      if (!point(range)) {
-        reveal(node.parentElement);
-        const r = range.getBoundingClientRect();
-        const delta = (start, end, size) => (start < 0 ? start - 16 : end > size ? end - size + 16 : 0);
-        scrollBy({
-          top: delta(r.top, r.bottom, innerHeight),
-          left: delta(r.left, r.right, innerWidth),
-          behavior: 'instant',
-        });
-      }
+      if (!point(range)) revealText(range);
       pointer = point(range);
-      if (!pointer || range.toString().toLowerCase() !== term.toLowerCase()) return null;
+      if (!pointer || range.toString().toLowerCase() !== term.toLowerCase()) continue;
       focus = node.parentElement;
       break;
     }

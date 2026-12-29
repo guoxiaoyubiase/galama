@@ -116,6 +116,9 @@ export async function runComputer({ engine, job, signal, progress }) {
     edits = 0;
 
   function validate(input, used) {
+    // Once dispatched, this single write must finish with its own receipt.
+    // Reject steering before MiniSkydive cancels the only active task.
+    ensure(target !== 'notepad' || !duplex.executing, '记事本正在写入，请等待回读后核对。');
     const next = text(input, 1400, '新目标');
     ensure(!prohibited(next), '新目标涉及受限内容，请你亲自处理。');
     const title = namedWindow(next);
@@ -134,7 +137,6 @@ export async function runComputer({ engine, job, signal, progress }) {
 
   function revised(next) {
     combined.throwIfAborted();
-    ensure(target !== 'notepad' || !history.length, '记事本已写入，请手动核对。');
     required = readbackPlan({ target, goal: next });
     start = history.length;
     edits++;

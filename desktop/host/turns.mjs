@@ -309,7 +309,7 @@ export async function route(engine, job, signal) {
   ensure(p.root === thread.root && p.n > thread.since, '对话或项目已更改，请重新发送。');
   const { body: input, extra } = db.get('SELECT body,extra FROM messages WHERE n=?', p.n);
   const noMemory = Boolean(JSON.parse(extra).noMemory);
-  const epoch = db.pref('epoch');
+  const epoch = db.epoch(job.space);
   const upload = engine.uploads.get(job.id);
   engine.uploads.delete(job.id);
   ensure(!p.attachment || upload, '上一次会话的附件已释放，请重新选择并发送。');
@@ -345,7 +345,7 @@ export async function route(engine, job, signal) {
   if (upload) context.userAttachment = upload;
   signal.throwIfAborted();
   ensure(
-    !engine.closed && epoch === db.pref('epoch') && db.thread(job.space).root === p.root,
+    !engine.closed && epoch === db.epoch(job.space) && db.thread(job.space).root === p.root,
     '对话或项目已更改，请重新发送。',
   );
   const grant = p.provider
@@ -361,7 +361,7 @@ export async function route(engine, job, signal) {
   ensure(
     (!p.bindings || JSON.stringify(p.bindings) === JSON.stringify(projects(db, job.space))) &&
       current.root === p.root &&
-      epoch === db.pref('epoch'),
+      epoch === db.epoch(job.space),
     '在回复期间项目或记忆已变更，请重新发送。',
   );
   if (p.provider) ensure(grant === db.pref('privateChat')?.id, '私聊已断开。');
@@ -472,9 +472,9 @@ export async function route(engine, job, signal) {
 function compact(engine, space) {
   const db = engine.db;
   if (engine.compacting.has(space) || !db.settings().memory || !engine.luna.ready) return;
-  const version = db.pref('memoryVersion');
+  const version = db.epoch(space, 'memoryVersion');
   const row = db.thread(space),
-    epoch = db.pref('epoch');
+    epoch = db.epoch(space);
   const history = db.all(
     'SELECT n,role,body,extra FROM messages WHERE space=? AND n>? ORDER BY n LIMIT 34',
     space,
@@ -498,8 +498,8 @@ function compact(engine, space) {
       if (
         engine.closed ||
         c.signal.aborted ||
-        db.pref('epoch') !== epoch ||
-        db.pref('memoryVersion') !== version ||
+        db.epoch(space) !== epoch ||
+        db.epoch(space, 'memoryVersion') !== version ||
         !db.settings().memory ||
         sensitive(memo)
       )

@@ -2,7 +2,9 @@
 
 Galama 是集成在 **ZCode Win7 社区版** 中的文字管家。点左侧「小狐娘」，就能在同一条主对话里交代多项工作。切回项目继续编程时，后台 ZCode 仍能执行、检查和返工。需要你决定时，输入框上方会出现提醒。结果和文件都回到小狐娘，普通项目会话保持独立。
 
-**0.5.1** 在主对话里显示已授权窗口的完整客户区或网页的当前视口。画面保持原比例，只有一个鼠标箭头跟随操作。执行中可以暂停、改口、继续或停止。任务编排沿用 MiniMax Code 的部分 Bunny 源码，文字双工控制移植自 MiniSkydive。页面沿用 Dots 风格的主对话与右栏，小狐娘保留六种形象和可选的迷你界面。没有语音或独立聊天窗口。仓库发布源码、构建脚本、测试和视觉资源。安装需要按下文组装 ZCode 桌面整包，插件市场无法直接安装。
+**0.5.2** 会逐项核对“依次点击「预览」和「下一页」”这样的并列要求。回答追问后，接手任务可继续读取原来的文本附件。重置一段对话不会打断其他对话，文件检查也不再拖住聊天和到期提醒。
+
+主对话内显示授权窗口的完整客户区或网页的当前视口，只有一个箭头跟随操作。静止和暂停时降低原生窗口取帧频率。任务编排沿用 MiniMax Code 的部分 Bunny 源码，文字双工控制移植自 MiniSkydive。页面沿用 Dots 风格的主对话与右栏，保留小狐娘六种形象和可选的迷你界面。没有语音或独立聊天窗口。仓库发布源码、构建脚本、测试和视觉资源。安装需要按下文组装 ZCode 桌面整包，插件市场无法直接安装。
 
 ![两个项目在后台核对 README，主对话收到真实 Excel 交付，右栏保留工作记录](docs/screens/chat.png)
 
@@ -10,7 +12,7 @@ Galama 是集成在 **ZCode Win7 社区版** 中的文字管家。点左侧「�
 
 ## 第一次使用
 
-1. 升级前从系统托盘退出旧版并备份 `%LOCALAPPDATA%\Galama\data`。原插件如仍在运行，先在插件管理中停用 `galama@galama-community`，保留数据。从 0.3.0 升级时会在 `data\backups` 生成升级前的数据库快照。0.3.0 无法直接打开升级后的数据库。0.5.1 沿用 0.4.x 的数据库格式。
+1. 升级前从系统托盘退出旧版并备份 `%LOCALAPPDATA%\Galama\data`。原插件如仍在运行，先在插件管理中停用 `galama@galama-community`，保留数据。从 0.3.0 升级时会在 `data\backups` 生成升级前的数据库快照。0.3.0 无法直接打开升级后的数据库。0.5.2 沿用 0.4.x 的数据库格式。
 2. 运行整包中的 `Check.cmd`。给当前 Windows 用户设置环境变量 `OPENAI_API_KEY`，重新启动 ZCode。默认模型为 `gpt-6-luna`，需有相应 API 权限和额度。不要将密钥发到聊天或写进代码。
 3. 启动 `ZCode-Win7.exe`，点左侧「小狐娘」。也可运行 `ZCode-Win7.exe --galama` 直接打开。普通 ZCode 项目的模型配置独立。打开「自定义」检查密钥载入状态和模型搭配，发送第一条消息验证调用。
 4. 点输入框旁的「＋ → 关联项目 → 从 ZCode 选择」，或自己选一个允许交给模型的文件夹。输入 `@` 选择已启用的项目、用户或插件文本技能。工作范围可以在「活动 → 我的事项」里固定。
@@ -71,7 +73,7 @@ Windows 操作使用 .NET Framework 3.5 或 4.x、UI Automation 和 `PrintWindow
 
 运行目标是 **Windows 7 SP1 x64**，目前是实验性适配。开发机上完成了实际桌面测试和静态兼容性检查，**尚未在 Windows 7 实机或虚拟机上验收**。系统组件要求、短路径解压、未签名程序和社区运行时说明见 [ZCode Win7](https://github.com/guoxiaoyubiase/zcode-win7/tree/f8082bc98bd2c1ba5b3ed5d7ad1ebaa1d49ceab6)。请先用整包内的 `Check.cmd` 执行 9 项离线检查，其中包括小狐娘后台的启动、事项重启恢复和 .NET UI Automation 加载。模型连通性另行验证。
 
-在现代 Windows x64 开发机上准备 Python 3.11+、Node.js 24+、npm、7-Zip 和 Git。以下命令从 **Galama 仓库根目录** 运行。两个仓库并排放置。若已有同一版干净的基础构建，可跳过第一组。
+在现代 Windows x64 开发机上准备 Python 3.11+、Node.js 24+、npm、7-Zip 和 Git。Pillow 只在构建时生成缩略图。以下命令从 **Galama 仓库根目录** 运行。两个仓库并排放置。若已有同一版干净的基础构建，可跳过第一组。
 
 ```powershell
 git clone https://github.com/guoxiaoyubiase/zcode-win7.git ..\zcode-win7
@@ -83,11 +85,12 @@ Pop-Location
 ```
 
 ```powershell
+python -m pip install Pillow==10.4.0
 npm.cmd ci
 npm.cmd run check
 npm.cmd test
 $base = '..\zcode-win7\dist\ZCode-4.0.0-win7.1-x64'
-$out = 'dist\ZCode-4.0.0-win7.1-Galama-0.5.1-x64'
+$out = 'dist\ZCode-4.0.0-win7.1-Galama-0.5.2-x64'
 python scripts/desktop.py --cache ..\zcode-win7\cache --base $base --out $out
 python ..\zcode-win7\tools\verify.py --root $out --zip
 ```

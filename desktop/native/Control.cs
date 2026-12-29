@@ -515,6 +515,10 @@ internal sealed class WindowPreview
     private readonly BoundControl control;
     private readonly AutoResetEvent request = new AutoResetEvent(false);
     private bool started;
+    private volatile bool incremental;
+    private int[] previous, sample;
+    private int previousWidth, previousHeight;
+    private string previousPointer;
 
     public WindowPreview(BoundWindow bound, BoundControl lastControl)
     {
@@ -548,8 +552,9 @@ internal sealed class WindowPreview
     public string Command()
     {
         string line;
-        while ((line = Console.ReadLine()) == "FRAME")
+        while ((line = Console.ReadLine()) == "FRAME" || line == "FRAME-NEXT")
         {
+            incremental = line == "FRAME-NEXT";
             if (!started)
             {
                 Thread video = new Thread(new ThreadStart(Serve));
@@ -567,12 +572,53 @@ internal sealed class WindowPreview
     {
         for (;;)
         {
-            request.WaitOne();
+            // Drop the comparison buffers after the viewer goes away.
+            if (!request.WaitOne(previous == null ? Timeout.Infinite : 1200, false))
+            {
+                previous = sample = null;
+                continue;
+            }
             string result;
             try { result = Capture(); }
             catch (Exception) { result = ""; }
+            if (result.Length == 0) previous = sample = null;
             try { Desktop.Output("FRAME|" + result); }
             catch (Exception) { return; }
+        }
+    }
+
+    // Compare the exact scaled pixels before the lossy JPEG encoder. Both
+    // bitmaps are 24 bpp, with scanlines padded to a whole number of words.
+    private string EncodeFrame(System.Drawing.Bitmap image, string pointer)
+    {
+        int w = image.Width, h = image.Height;
+        var data = image.LockBits(new System.Drawing.Rectangle(0,0,w,h),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly, image.PixelFormat);
+        try
+        {
+            int words = data.Stride / 4 * h;
+            if (sample == null || sample.Length != words) sample = new int[words];
+            Marshal.Copy(data.Scan0, sample, 0, words);
+        }
+        finally { image.UnlockBits(data); }
+        if (incremental && previous != null && w == previousWidth && h == previousHeight &&
+            previousPointer == pointer && sample.Length == previous.Length)
+        {
+            int i = 0;
+            while (i < sample.Length && sample[i] == previous[i]) i++;
+            if (i == sample.Length) return "SAME";
+        }
+        using (var jpeg = new MemoryStream())
+        {
+            image.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
+            if (jpeg.Length > 750000) return "";
+            int[] old = previous;
+            previous = sample;
+            sample = old;
+            previousWidth = w;
+            previousHeight = h;
+            previousPointer = pointer;
+            return pointer + "|" + Convert.ToBase64String(jpeg.GetBuffer(), 0, (int)jpeg.Length);
         }
     }
 
@@ -615,22 +661,18 @@ internal sealed class WindowPreview
             if (!changed) return "";
             string pointer = Pointer(hwnd, box);
             double scale = Math.Min(1.0, Math.Min(1152.0 / width, 864.0 / height));
-            using (var jpeg = new MemoryStream())
+            if (scale < 1 || original.Width!=width || original.Height!=height)
             {
-                if (scale < 1 || original.Width!=width || original.Height!=height)
+                int w=Math.Max(1,(int)(width*scale)), h=Math.Max(1,(int)(height*scale));
+                using (var resized = new System.Drawing.Bitmap(w,h,original.PixelFormat))
                 {
-                    int w=Math.Max(1,(int)(width*scale)), h=Math.Max(1,(int)(height*scale));
-                    using (var resized = new System.Drawing.Bitmap(w,h))
-                    {
-                        using(var g=System.Drawing.Graphics.FromImage(resized))
-                            g.DrawImage(original,new System.Drawing.Rectangle(0,0,w,h),0,0,width,height,
-                                System.Drawing.GraphicsUnit.Pixel);
-                        resized.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
-                    }
+                    using(var g=System.Drawing.Graphics.FromImage(resized))
+                        g.DrawImage(original,new System.Drawing.Rectangle(0,0,w,h),0,0,width,height,
+                            System.Drawing.GraphicsUnit.Pixel);
+                    return EncodeFrame(resized, pointer);
                 }
-                else original.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
-                return jpeg.Length <= 750000 ? pointer + "|" + Convert.ToBase64String(jpeg.ToArray()) : "";
             }
+            return EncodeFrame(original, pointer);
         }
     }
 }

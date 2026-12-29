@@ -1,10 +1,29 @@
-import { poses as poseNames } from '../shared/labels.mjs';
-import { setting } from './dom.js';
-import { art } from './art.js';
+import { showArt } from './art.js';
 import { jobIconOf } from './work.js';
-import { states, ongoing, needed, scheduled, effortLabels, modelProfiles } from '../shared/labels.mjs';
+import {
+  poses as poseNames,
+  states,
+  ongoing,
+  needed,
+  scheduled,
+  effortLabels,
+  modelProfiles,
+} from '../shared/labels.mjs';
 import { act } from './bridge.js';
-import { element, svg, span, para, section, rule, actions, safely, btn, row, dateStamp } from './dom.js';
+import {
+  element,
+  svg,
+  span,
+  para,
+  section,
+  rule,
+  actions,
+  safely,
+  btn,
+  row,
+  dateStamp,
+  setting,
+} from './dom.js';
 function activity(ui, { add }) {
   const { state, sid, updateSettings, showRail, showPast, morePast } = ui;
   const s = ui.state.settings;
@@ -349,7 +368,7 @@ function settings(ui, { add }) {
   for (const [key, label] of Object.entries(poseNames)) {
     const img = key === 'auto' ? svg('rotate') : element('img');
     if (key !== 'auto') {
-      img.src = art(key);
+      showArt(img, key);
       img.alt = '';
       img.draggable = false;
     }
@@ -431,7 +450,7 @@ function settings(ui, { add }) {
         : '请设置当前 Windows 用户环境变量 OPENAI_API_KEY，完全退出 ZCode 后重新启动。请勿把密钥发到聊天里。',
     ),
     para(
-      '小狐娘 0.5.1　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
+      '小狐娘 0.5.2　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
     ),
   );
 }

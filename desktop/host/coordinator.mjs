@@ -1,11 +1,11 @@
-import { advanceSchedule, periodText } from './schedule.mjs';
+import { advanceSchedule, nextOccurrence, periodText } from './schedule.mjs';
 // Work is published transactionally. A blocked step can only consume earlier,
 // successful results from the same main conversation, never raw tool instructions.
 import { ensure, text } from '../shared/spec.mjs';
 import { sensitive } from '../shared/content.mjs';
 import { inputs, evidence, excerpts } from './evidence.mjs';
 import { connected, labelSchedule, currentBrief } from './worklines.mjs';
-import { nextOccurrence, fmt } from './actions.mjs';
+import { fmt } from './actions.mjs';
 
 const unfinished = new Set(['blocked', 'queued', 'waiting', 'running', 'checking', 'paused', 'routing']);
 export function setLine(db, job, n) {
@@ -15,7 +15,7 @@ export function blockedState(payload) {
   if (payload.depends?.length) return 'blocked';
   return payload.needsApproval && !payload.approved ? 'waiting' : 'queued';
 }
-export function waitText(payload) {
+function waitText(payload) {
   return payload.approval || '请核对本次操作。';
 }
 

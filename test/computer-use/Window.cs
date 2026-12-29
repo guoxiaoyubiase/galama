@@ -48,11 +48,15 @@ internal sealed class WindowProbe : Form
         noChange.Text="查找";
         deny.Text="忽略";
         status.Text="尚未预览";
-        preview.Click+=delegate {clicks++;status.Text="预览完成";};
+        Button next = new Button();
+        next.Text="下一页";
+        next.Enabled=false;
+        preview.Click+=delegate {clicks++;status.Text="预览完成";next.Enabled=true;};
+        next.Click+=delegate {clicks++;status.Text="第二页";};
         noChange.Click+=delegate {clicks++;};
         deny.Click+=delegate {clicks+=99;};
         int y=6;
-        foreach (Control c in new Control[]{title,body,stale,preview,noChange,deny,status})
+        foreach (Control c in new Control[]{title,body,stale,preview,noChange,deny,status,next})
         {
             c.SetBounds(4,y,295,27);
             Controls.Add(c);
@@ -99,11 +103,12 @@ internal sealed class WindowProbe : Form
         string command;
         while ((command=Console.ReadLine())!=null)
         {
-            if (command=="BLANK" || command=="SLOW" || command=="NORMAL")
+            if (command=="BLANK" || command=="SLOW" || command=="NORMAL" || command=="MOVE")
             {
                 Invoke(new MethodInvoker(delegate {
                     if(command=="BLANK")Hide();
                     if(command=="NORMAL")Show();
+                    if(command=="MOVE")Location = new Point(184,100);
                     Console.WriteLine("OK");
                     Console.Out.Flush();
                     if(command=="SLOW")

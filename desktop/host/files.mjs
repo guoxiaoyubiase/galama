@@ -17,7 +17,6 @@ import { ensure, relativeFile } from '../shared/spec.mjs';
 import { digest, sensitive } from '../shared/content.mjs';
 
 import { remoteProject, privateName, types, eligible, maxFile, canDisplay } from '../shared/scope.mjs';
-export { canDisplay };
 export const canOpen = file => /\.(?:txt|md|docx|xlsx)$/i.test(file);
 export function inside(base, file) {
   const rel = relative(base, file);

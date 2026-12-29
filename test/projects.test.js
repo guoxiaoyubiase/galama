@@ -142,6 +142,43 @@ test('one coordinator sees each window catalogue through its own port, reconnect
   assert.equal(sameProject({ payload: { root } }, { payload: { root } }), true);
   assert.equal(sameProject({ payload: { root } }, { payload: { root: temp } }), false);
 });
+test('host shutdown cancels a watch during catalogue lookup without consuming its next event', async t => {
+  const { root, temp, handles } = await scope(t);
+  const windows = windowServices();
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  pair(windows, 1, {
+    catalog(_data, signal) {
+      started.resolve(signal);
+      return gate.promise;
+    },
+  });
+  t.after(() => windows.close());
+  const dir = join(temp, 'watch');
+  const app = new Assistant({ luna: {}, dir, device: { remoteSnapshot: windows.snapshot } });
+  const space = app.db.pref('current');
+  app.setProject(app.db.thread(space), root);
+  const job = app.db.create(space, 'watch', '等待更新', 'scheduled', {
+    root,
+    file: 'readme.md',
+    stamp: { signature: '-' },
+  });
+  app.kick();
+  const signal = await started.promise;
+  const closing = app.close();
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(signal.aborted);
+  } finally {
+    gate.resolve([]);
+    await closing;
+  }
+  assert.equal(app.warning, undefined);
+  const reopened = new Assistant({ luna: {}, dir });
+  handles.push(reopened);
+  assert.equal(reopened.db.job(job.id).state, 'scheduled');
+  assert.equal(reopened.db.job(job.id).rev, job.rev);
+});
 test('a remote project is a bounded local UTF-8 copy, rejects traversal, links, secrets and truncated reads', async t => {
   const { services, root, temp, reads, files } = await scope(t);
   const snapshot = (root, signal, only) => services.snapshot({ root, only }, signal);

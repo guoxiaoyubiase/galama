@@ -1,8 +1,19 @@
-# Galama 0.5.1 验收与复测
+# Galama 0.5.2 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
+
+## 0.5.2 增量检查
+
+本次 147 项单元测试、4 项文档测试、9 项启动自检和 18 个二进制文件的静态导入检查通过。整包 ZIP 逐项校验通过。构建产物的 6 张形象 PNG 与侧栏图共 1,154,685 字节，原始素材共 12,083,439 字节。这里比较的是 PNG 文件大小，未测启动耗时或内存峰值。
+
+6 组通过的在线整包测试在用量页共记录 33 次 `gpt-6-luna` 调用，覆盖原生窗口及浏览器的执行和停止、两项目并行读取与 Excel 交付、PET 回复、网页跳转和引用。每组核对 ZCode 项目会话与消息计数，均未新增。双项目组第一次运行在首次导航截图时超时，换全新配置按原参数复跑通过。模型专项和 CLI 本地接收器测试没有计入这 33 次。
+
+- 单元测试覆盖并列操作、记事本写入时改口、对话间重置、文件跟进延迟与取消、附件接手和清理、先后抵达的两次附件操作、头像失败重试、预览共享和降频。另用两路请求观看同一个真实 WinForms 窗口，核对窗口移动后的指针和落后一路的补帧。未同时运行两个 ZCode 主窗口。
+- `node test/desktop.startup.mjs` 需要开发机安装 Edge。使用独立离线上下文加载构建产物，模拟首次读取状态或头像失败，核对自动重连、手动重连、同一姿态重试及草稿保留。
+- `node test/coordinator.live.mjs --live --case=attachment` 在真实模型请求期间重置另一个对话。用合成文本附件启动只读检查，让 ZCode 提问，重启后台，回答问题并确认接手，核对文件事实、补充的区域及任务输入清理。
+- `node test/zcode.accept.mjs --live --direct-window --policy` 在原有 7 步基础上增加「下一页」。该按钮只在「预览」被点击后启用。最终还会从 WinForms 进程独立读取字段、选项状态和两次点击。
 
 ## 0.5.1 的双工与视频测试
 
@@ -16,7 +27,7 @@
 
 ## 其他验收记录
 
-下表保留历次版本的专项测试。面向 0.5.1 的新验收见上节，历次在线专项不代表每次发版都重跑全部付费场景。
+下表保留历次版本的专项测试。本次增量检查见文首，历次在线专项不代表每次发版都重跑全部付费场景。
 
 | 范围 | 检查内容 |
 | --- | --- |
@@ -62,9 +73,9 @@ python test/computer-use/documents.py -v
 node test/computer-use/native.mjs
 node test/computer-use/selection.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.1-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.2-x64').Path
 node test/provider.mjs
-node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --recovery --wide --shortcut
+node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --portrait --recovery --wide --shortcut
 & (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
 ```
 
@@ -86,7 +97,7 @@ node test/follow.live.mjs --live
 node test/memory.live.mjs --live
 node test/reference.live.mjs --live
 node test/coordinator.live.mjs --live --case=all
-foreach ($scenario in 'verdict','remote','handoff','cross','reports','reread') {
+foreach ($scenario in 'attachment','verdict','remote','handoff','cross','reports','reread') {
     node test/coordinator.live.mjs --live "--case=$scenario"
     if ($LASTEXITCODE) { throw "Failed $scenario" }
 }
@@ -109,6 +120,8 @@ node test/zcode.accept.mjs --live --work --shortcut --wide
 运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
 ## 验证边界
+
+- 0.5.2 的改口框有独立的发送箭头。输入新要求后应点该箭头或按 Enter。点操作条的「继续」会恢复原目标并清空改口稿。窄窗打开资料栏时，Esc 仍优先停止当前操作。请用右上角按钮收起资料栏。
 
 - SSH 检查用测试文件服务模拟已经连接的 ZCode 远程项目，后续处理使用真实 CLI。未连接真实 SSH 开发机。机器人只验证了协议、本机开关、授权和回传范围，未使用真实微信、飞书、Lark 或 Telegram 账号发送消息。
 - 在开发机见到 ZCode 自身的 `zcode:settings-changed` 监听数量警告。未集成 Galama 的基础构建也能复现。未提高阈值或屏蔽这条诊断。

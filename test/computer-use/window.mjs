@@ -72,7 +72,7 @@ try {
           target: 'window',
           url: '',
           approved: true,
-          goal: '请先切换到「详情」标签页，再在标题框填写「下周计划」，再在内容框填写「整理书架」，最后点击预览。',
+          goal: '请先切换到「详情」标签页，再在标题框填写「下周计划」，再在内容框填写「整理书架」，最后依次点击「预览」和「下一页」。',
         },
       },
       signal: new AbortController().signal,
@@ -119,7 +119,8 @@ try {
         'PASS fresh readback, new text, changed checkboxes and radio selection after real interruption',
       );
     } else {
-      assert.equal(calls.length, 5);
+      assert.match(result.summary, /已点击「预览」[\s\S]*已点击「下一页」/);
+      assert.ok(calls.length >= 6);
       assert.deepEqual(inputs, ['下周计划', '整理书架']);
     }
     console.log('Live model and isolated UIA window', calls);

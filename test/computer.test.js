@@ -137,6 +137,88 @@ test('a control caption or literal field is checked against the original request
   assert.equal(f.ops.length, 2);
 });
 
+test('each coordinated button requires a separate ordered receipt, even after an early done', async () => {
+  const next = { kind: 'click', label: '下一页' };
+  const states = [[next, preview], [next], []];
+  for (const goal of [
+    '依次点击「预览」和「下一页」。',
+    '点击“预览”按钮、 “下一页”按钮。',
+    '点击「预览」以及「下一页」。',
+    '点击预览和下一页。',
+    '点击预览、下一页。',
+    '点击预览按钮和下一页按钮。',
+    '点击预览、再点击下一页。',
+    '点击「预览」，再点击「下一页」。',
+  ]) {
+    const f = fixture({ goal, states, plans: [use(2), done, use(1), done] });
+    assert.ok(!(await f.run()).attention, goal);
+    assert.deepEqual(
+      f.ops,
+      [
+        ['预览', ''],
+        ['下一页', ''],
+      ],
+      goal,
+    );
+    assert.deepEqual(
+      f.turns[0].options.map(v => v.label),
+      ['预览'],
+    );
+    assert.ok(f.turns[2].correction);
+  }
+  const missing = fixture({
+    goal: '点击「预览」和「下一页」。',
+    states: [[preview], []],
+    plans: [use(1), done],
+  });
+  const result = await missing.run();
+  assert.ok(result.attention);
+  assert.match(result.summary, /尚未核实「下一页」/);
+});
+
+test('coordinated switches and web links preserve their order and block early completion', async () => {
+  const toggles = ['区分大小写', '自动换行'].map(label => ({ kind: 'check', label }));
+  const f = fixture({
+    goal: '勾选区分大小写、自动换行。',
+    states: [toggles, toggles.slice(1), []],
+    plans: [use(1), use(1), done],
+  });
+  assert.ok(!(await f.run()).attention);
+  assert.deepEqual(
+    f.ops.map(([name]) => name),
+    ['区分大小写', '自动换行'],
+  );
+  const links = ['文档', '指南'].map(label => ({ kind: 'follow', label }));
+  const web = fixture({
+    target: 'browser',
+    goal: '依次点击「文档」和「指南」。',
+    states: [links, []],
+    plans: [use(1), quoted],
+  });
+  assert.match((await web.run()).summary, /尚未核实「指南」/);
+  assert.deepEqual(web.ops, [['文档', '']]);
+});
+
+test('lists never confer permission through field contents, negation or unrelated quoted text', async () => {
+  const next = { kind: 'click', label: '下一页' };
+  const states = [[preview, next], [next]];
+  for (const goal of ['点击「预览」，不要点击「下一页」。', '点击「预览」后查看「下一页」。']) {
+    const f = fixture({ goal, states, plans: [use(1), done] });
+    assert.ok(!(await f.run()).attention);
+    assert.deepEqual(f.turns[1].options, []);
+  }
+  const denied = fixture({ goal: '不要点击「预览」和「下一页」。', states, plans: [use(1)] });
+  assert.ok((await denied.run()).attention);
+  assert.deepEqual(denied.turns[0].options, []);
+  const f = fixture({
+    goal: '标题中填写“预览”和“下一页”。',
+    states: [[textbox], [next]],
+    plans: [use(1, '预览'), done],
+  });
+  await f.run();
+  assert.deepEqual(f.turns[1].options, []);
+});
+
 test('window actions use current control IDs, observe again and report only local evidence', async () => {
   const f = fixture({ plans: [use(1, '月报'), use(1), done] });
   const result = await f.run();

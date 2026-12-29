@@ -173,7 +173,7 @@ export function catalog(db, space) {
   };
   return new BunnyWorklineService(library, () => {});
 }
-export function pin(db, space, id) {
+function pin(db, space, id) {
   if (id) ensure(!rowOf(db, space, id).archived, '请先恢复这项工作。');
   db.pref('pin:' + space, id || '');
 }

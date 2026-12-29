@@ -141,6 +141,11 @@ function exchange(exe, signal, mode = 'pick') {
     if (line.startsWith('FRAME|')) {
       if (!video) return;
       clearTimeout(video.timer);
+      if (line === 'FRAME|SAME') {
+        video.resolve({ same: true });
+        video = undefined;
+        return;
+      }
       const split = line.indexOf('|', 6);
       video.resolve(
         split >= 6 && split <= 24 && line.length > split + 1 && line.length <= split + 1000001
@@ -174,14 +179,14 @@ function exchange(exe, signal, mode = 'pick') {
     stop,
     write: line => proc.stdin.write(line + '\n'),
     send: line => proc.stdin.end(line + '\n'),
-    frame() {
+    frame(since) {
       if (ended || proc.killed || signal?.aborted) return { hidden: true };
       if (!video) {
         const request = (video = Promise.withResolvers());
         // Keep the slot occupied until the late reply arrives or the helper
         // exits. Do not queue more capture requests on an unresponsive app.
         request.timer = setTimeout(() => request.resolve({ unavailable: true }), 1600);
-        proc.stdin.write('FRAME\n');
+        proc.stdin.write(sequence && since === sequence ? 'FRAME-NEXT\n' : 'FRAME\n');
       }
       return video.promise;
     },

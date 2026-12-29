@@ -283,7 +283,6 @@ export async function runAssignment(engine, job, signal) {
       if (!unavailable) delete payload.reviewInput;
       delete payload.reviewOnly;
       delete payload.checkpoint;
-      delete payload.inputAttachment;
       const done = db.change(latest, 'checking', passed ? '已核对本轮执行证据' : '需要检查交付', payload);
       db.finish(done, passed ? 'done' : 'attention', summary);
     });

@@ -198,19 +198,10 @@ const device = {
     return true;
   },
 };
-let thumbnails;
-function portraits() {
-  if (!thumbnails) {
-    const images = {};
-    for (const key of Object.keys(poses)) {
-      if (key === 'auto') continue;
-      const image = nativeImage.createFromPath(join(base, '../renderer/galama/art', key + '.png'));
-      ensure(!image.isEmpty(), '形象文件读取失败，请核对安装包。');
-      images[key] = image.resize({ height: 372, quality: 'best' }).toDataURL();
-    }
-    thumbnails = images;
-  }
-  return thumbnails;
+async function portrait(key) {
+  ensure(typeof key === 'string' && Object.hasOwn(poses, key) && key !== 'auto', '未知的形象。');
+  const path = join(base, '../renderer/galama/art', key + '.png');
+  return 'data:image/png;base64,' + (await readFile(path, 'base64'));
 }
 async function command(input, win) {
   requester = win;
@@ -222,7 +213,6 @@ async function command(input, win) {
     const frame = await client.call('act', input);
     return active() ? frame : { hidden: true };
   }
-  if (a === 'portraits') return portraits();
   if (a === 'seen' && (!win.isFocused() || !visible.has(win.id))) return false;
   if (a === 'attach') return device.attach(input.space);
   if (a === 'draft') {
@@ -256,8 +246,9 @@ async function command(input, win) {
     const cached = input.attachment && attachments.get(input.space);
     if (input.attachment) ensure(cached?.info.id === input.attachment, '附件已过期，请重新添加。');
     const { id: result, n } = await client.call('send', { input, file: cached?.file });
-    if (cached) attachments.delete(input.space);
-    if (cached && cached.info.id === input.attachment) {
+    if (cached) {
+      // A second paste can stage the next attachment while this send is in flight.
+      if (attachments.get(input.space) === cached) attachments.delete(input.space);
       const { id, ...info } = cached.info;
       const file = cached.file;
       const size = file.image ? Buffer.byteLength(file.image, 'ascii') : Buffer.byteLength(file.content);
@@ -388,6 +379,10 @@ for (const name of ['action', 'image']) {
     try {
       const win = authorized(event);
       ensure(!quitting && win && hosts.has(win), '请在 ZCode 中打开小狐娘。');
+      if (name === 'action') {
+        ensure(input && JSON.stringify(input).length < 32000, '请求过长。');
+        if (input.action === 'portrait') return { ok: true, value: await portrait(input.key) };
+      }
       await start();
       if (name === 'image') {
         const label =
@@ -397,7 +392,6 @@ for (const name of ['action', 'image']) {
             : undefined;
         return { ok: true, value: photo(input.space, input.bytes, label) };
       }
-      ensure(input && JSON.stringify(input).length < 32000, '请求过长。');
       return { ok: true, value: await command(input, win) };
     } catch (e) {
       return { ok: false, error: safeError(e) };

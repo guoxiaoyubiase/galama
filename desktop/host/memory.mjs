@@ -79,7 +79,7 @@ function retire(db, record, reason) {
     );
   }
   db.run("UPDATE spaces SET summary='' WHERE id=? OR ?=''", record.space, record.space);
-  db.pref('memoryVersion', (db.pref('memoryVersion') || 0) + 1);
+  db.advanceEpoch(record.space, 'memoryVersion');
 }
 
 function write(db, space, clean, origin, info) {
@@ -145,7 +145,7 @@ function expiration(until, now) {
 // Captures always point to visible, new user text. A correction may supersede
 // an exact existing fact, never one selected by a fuzzy match or another chat.
 export function capture(db, space, source, proposals, epoch, line) {
-  if (!db.settings().memory || db.pref('epoch') !== epoch || !Array.isArray(proposals)) return 0;
+  if (!db.settings().memory || db.epoch(space) !== epoch || !Array.isArray(proposals)) return 0;
   const row = db.get(
     `SELECT body,extra FROM messages m JOIN spaces s ON s.id=m.space
     WHERE n=? AND role='user' AND m.space=? AND n>s.since`,

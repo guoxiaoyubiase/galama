@@ -2,6 +2,20 @@
 // frames. Snapshots carry a short-lived reference, never the pixels.
 import { randomUUID } from 'node:crypto';
 
+function discard(item) {
+  clearTimeout(item.idle);
+  item.last = undefined;
+}
+
+// Ask the source about its latest frame, not an individual viewer's copy.
+// A slower window can catch up without forcing a new sequence for everyone.
+async function capture(item) {
+  const last = item.last;
+  discard(item);
+  const next = await item.frame(last?.sequence ?? 0);
+  return next.same && last ? last : next;
+}
+
 export class Previews {
   #views = new Map();
   open(job, signal, frame) {
@@ -17,6 +31,7 @@ export class Previews {
     const item = { ref, frame, signal };
     this.#views.set(ref.token, item);
     return () => {
+      discard(item);
       this.#views.delete(ref.token);
     };
   }
@@ -39,15 +54,20 @@ export class Previews {
       this.#views.get(input.token) === item &&
       current() === item.ref;
     if (!valid()) return { hidden: true };
-    if (item.pending) return { waiting: true };
-    item.pending = true;
+    const since = Number.isSafeInteger(input.since) && input.since > 0 ? input.since : 0;
+    const pending = (item.pending ??= capture(item));
     try {
-      const frame = await item.frame(Number.isSafeInteger(input.since) ? input.since : 0);
-      return valid() ? frame : { hidden: true };
+      const frame = await pending;
+      if (!valid()) return { hidden: true };
+      if (frame.bytes && item.pending === pending) {
+        item.last = frame;
+        item.idle = setTimeout(() => discard(item), 1200);
+      }
+      return frame.bytes && frame.sequence === since ? { same: true } : frame;
     } catch {
       return valid() ? { unavailable: true } : { hidden: true };
     } finally {
-      item.pending = false;
+      if (item.pending === pending) item.pending = undefined;
     }
   }
 }

@@ -5,6 +5,7 @@ const built = await build({
   entryPoints: ['desktop/ui/app.js'],
   write: false,
   platform: 'browser',
+  minifyWhitespace: true,
   format: 'iife',
   charset: 'utf8',
   target: 'chrome128',

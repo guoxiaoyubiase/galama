@@ -1,4 +1,4 @@
-import { art } from './art.js';
+import { showArt } from './art.js';
 import { ongoing, needed, scheduled } from '../shared/labels.mjs';
 import { bridge } from './bridge.js';
 import { $, svg, span } from './dom.js';
@@ -36,10 +36,9 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
           : Date.now() < poseUntil
             ? 'success'
             : ['pet', 'pet', 'wave', 'pet', 'glm'][activePose % 5];
-  if ($('avatar').dataset.pose !== pose) {
-    if (location.hash !== '#mini') $('avatar').src = art(pose);
-    $('avatar').dataset.pose = pose;
-    $('portrait').src = art(pose);
+  if (location.hash !== '#mini') {
+    showArt($('avatar'), pose);
+    showArt($('portrait'), pose);
   }
   $('identity').title = text ? '小狐娘 · ' + text : '自定义小狐娘';
   $('railButton')?.classList.toggle('attention', !!need.length);

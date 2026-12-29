@@ -5,7 +5,7 @@ import { publicPage } from '../shared/web-policy.mjs';
 import { ensure, InputError } from '../shared/spec.mjs';
 // Some Windows proxy resolvers return synthetic 198.18/15 answers for
 // public domains. Keep HTTPS hostname and Chromium certificate checks intact.
-export const routable = value => {
+const routable = value => {
   if (isIP(value) === 4) {
     const [a, b] = value.split('.').map(Number);
     return !(

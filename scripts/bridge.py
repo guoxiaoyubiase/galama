@@ -94,7 +94,7 @@ def ui(source):
       'data-testid':'galama-sidebar-open','aria-pressed':e.navPrimarySlot.foxActive,
       onClick:e.navPrimarySlot.openFox,children:[
       (0,$.jsx)('span',{className:'galama-mark',children:(0,$.jsx)('img',{
-        src:'./galama/art/glm.png',alt:'',draggable:false})}),'小狐娘',
+        src:'./galama/art/sidebar.png',alt:'',draggable:false})}),'小狐娘',
       (0,$.jsx)('span',{className:'galama-indicator','aria-hidden':true})]}):null,""".replace(
         "\n", ""
     )
@@ -160,7 +160,7 @@ def shell(source):
     return source.replace("</head>", css + "</head>", 1)
 
 
-def inlay():
+def inlay(sidebar):
     # Opaque sandbox keeps the ZCode bridge inaccessible. Only an authenticated
     # MessagePort can call the local Galama service. No remote dependencies.
     html = read("ui/index.html")
@@ -172,6 +172,7 @@ def inlay():
     style = read("ui/style.css") + "\n" + read("ui/mini.css")
     return (
         html.replace("{{digest}}", signature)
+        .replace("{{sidebar}}", b64(sidebar))
         .replace("{{style}}", style)
         .replace("{{script}}", script)
         .encode()

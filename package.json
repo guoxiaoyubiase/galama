@@ -1,6 +1,6 @@
 {
   "name": "galama",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "private": true,
   "type": "module",
   "description": "Galama, an integrated assistant for ZCode Desktop with experimental Windows 7 support",

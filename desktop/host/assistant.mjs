@@ -175,7 +175,7 @@ export class Assistant {
       'SELECT id,title,(SELECT count(*) FROM unread u WHERE u.space=spaces.id) AS unread,(SELECT min(n) FROM unread u WHERE u.space=spaces.id) AS firstUnread FROM spaces ORDER BY created',
     );
     const reference = this.references.get(space.id);
-    if (reference && reference.epoch !== db.pref('epoch')) this.references.delete(space.id);
+    if (reference && reference.epoch !== db.epoch(space.id)) this.references.delete(space.id);
     const settings = db.settings();
     return {
       space: { ...space, root: space.root ? basename(space.root) : '' },
@@ -348,7 +348,7 @@ export class Assistant {
           break;
         }
         const ref = resolveReference(this, space, a);
-        this.references.set(space.id, { ...ref, epoch: db.pref('epoch') });
+        this.references.set(space.id, { ...ref, epoch: db.epoch(space.id) });
         db.pref('current', space.id);
         break;
       }
@@ -745,7 +745,9 @@ export class Assistant {
       if (accepted.length) this.signal();
       if (!s.pause && s.proactive && this.now() >= this.nextWatch) {
         this.nextWatch = this.now() + 2000;
-        await follow(this);
+        // Keep the scan in pending for shutdown, but release the admission
+        // lock in finally before waiting for file or remote I/O.
+        return follow(this);
       }
     } finally {
       this.ticking = false;

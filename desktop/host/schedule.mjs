@@ -7,7 +7,7 @@ import {
   normalizeCronSchedule,
   hasReachedMaxRuns,
 } from '../vendor/minimax/bunny-core.js';
-export const periods = {
+const periods = {
   once: '一次',
   daily: '每天',
   weekly: '每周',

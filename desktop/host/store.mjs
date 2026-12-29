@@ -39,7 +39,7 @@ export const defaults = Object.freeze({
   instructions: '',
   watchInterval: 15,
 });
-export const parse = s => JSON.parse(s);
+const parse = JSON.parse;
 const enc = s => JSON.stringify(s);
 const schema = [
   'CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
@@ -152,6 +152,15 @@ export class Store {
   }
   settings() {
     return { ...defaults, ...this.pref('settings') };
+  }
+  // Local changes invalidate only that conversation. Shared memory changes
+  // advance the global counter, including for conversations already in flight.
+  epoch(space, key = 'epoch') {
+    return (this.pref(key) || 0) + (this.pref(key + ':' + space) || 0);
+  }
+  advanceEpoch(space, key = 'epoch') {
+    const name = space ? key + ':' + space : key;
+    this.pref(name, (this.pref(name) || 0) + 1);
   }
   day(offset = 0) {
     const d = new Date(this.now());
@@ -382,7 +391,7 @@ export class Store {
       id,
       id,
     );
-    this.pref('epoch', (this.pref('epoch') || 0) + 1);
+    this.advanceEpoch(id);
   }
   memorize(space, fact, origin = null) {
     return saveMemory(this, space, fact, origin);
@@ -498,6 +507,10 @@ export class Store {
   }
   change(job, state, note, payload = job.payload) {
     const ts = this.now();
+    // Keep the approved text for a clarification or retry, even after a
+    // restart. Completed and archived jobs no longer need their copy.
+    if (payload.inputAttachment && (state === 'done' || state === 'archived'))
+      payload = { ...payload, inputAttachment: undefined };
     const { changes } = this.run(
       'UPDATE jobs SET state=?,note=?,updated=?,rev=rev+1,payload=? WHERE id=? AND rev=?',
       state,

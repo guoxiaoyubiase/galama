@@ -2,7 +2,7 @@
 import { $, element, svg, span, btn, icon, safely } from './dom.js';
 import { bridge, act } from './bridge.js';
 import { ongoing, needed, states } from '../shared/labels.mjs';
-import { art } from './art.js';
+import { showArt } from './art.js';
 
 export function createMini() {
   const root = document.documentElement;
@@ -131,10 +131,7 @@ export function createMini() {
     render(snapshot) {
       data = snapshot;
       const pose = data.settings.pose === 'auto' ? (data.unread ? 'wave' : 'pet') : data.settings.pose;
-      if ($('avatar').dataset.miniPose !== pose) {
-        $('avatar').dataset.miniPose = pose;
-        $('avatar').src = art(pose);
-      }
+      showArt($('avatar'), pose);
       draw();
     },
     isWriting: () => writing,

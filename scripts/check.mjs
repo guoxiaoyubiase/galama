@@ -93,9 +93,13 @@ const python = [
   "sys.path.insert(0,'scripts')",
   'import desktop,bridge',
   'files=desktop.desktop_files()',
-  "print(json.dumps([desktop.VERSION,sorted(k for k in files if not k.endswith('.json')),len(bridge.inlay())]))",
+  "art={k.rsplit('/',1)[-1]:v for k,v in files.items() if k.endswith('.png')}",
+  "page=bridge.inlay(art['sidebar.png'])",
+  "assert b'{{sidebar}}' not in page and bridge.b64(art['sidebar.png']).encode() in page",
+  'sizes={k:[int.from_bytes(v[16:20]),int.from_bytes(v[20:24]),v[25],len(v)] for k,v in art.items()}',
+  "print(json.dumps([desktop.VERSION,sorted(k for k in files if not k.endswith('.json')),len(page),sizes]))",
 ].join('\n');
-const [version, bundled, length] = JSON.parse(
+const [version, bundled, length, sizes] = JSON.parse(
   execFileSync('python', ['-c', python], { encoding: 'utf8', windowsHide: true }),
 );
 assert.equal(version, manifest.version);
@@ -108,10 +112,18 @@ for (const name of [
   assert.ok(bundled.includes(name));
 assert.deepEqual(
   bundled.filter(f => f.endsWith('.png')),
-  assets.map(x => x.replace('desktop/', 'out/renderer/galama/')),
+  [...assets, 'desktop/art/sidebar.png'].map(x => x.replace('desktop/', 'out/renderer/galama/')).sort(),
 );
+for (const [name, [width, height, color, bytes]] of Object.entries(sizes)) {
+  const sidebar = name === 'sidebar.png';
+  const original = readFileSync('desktop/art/' + (sidebar ? 'glm.png' : name));
+  assert.equal(height, sidebar ? 44 : 372);
+  assert.equal(width, Math.round((original.readUInt32BE(16) * height) / original.readUInt32BE(20)));
+  assert.equal(color, 6, 'Preserve RGBA transparency');
+  assert.ok(bytes <= (sidebar ? 8 : 384) * 1024, 'Unexpected portrait size ' + name);
+}
 assert.ok(bundled.every(x => x.endsWith('.png') || x.endsWith('.mjs')));
-assert.ok(length < 160 * 1024, 'Do not embed artwork or third-party runtimes inside the UI');
+assert.ok(length < 160 * 1024, 'Keep full portraits and third-party runtimes out of the UI bundle');
 const html = read('desktop/ui/index.html');
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
 assert.equal(ids.length, new Set(ids).size);

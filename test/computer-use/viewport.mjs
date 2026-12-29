@@ -51,6 +51,23 @@ app.whenReady().then(async () => {
     assert.ok(await hit((await use(-2, 'Nested')).pointer, '#nested'));
     assert.ok(await run("document.getElementById('scroller').scrollTop > 0"));
     assert.deepEqual(await state(), original, 'only scroll the clipped inner container');
+    await run(`{
+      const panel = document.getElementById('scroller');
+      panel.innerHTML = '<p style="margin:0;line-height:20px">' + 'Line<br>'.repeat(7) + 'Needle</p>';
+      panel.scrollTop = 0;
+    }`);
+    const needle = await use(-2, 'Needle');
+    assert.ok(await hit(needle.pointer, '#scroller p'));
+    const stats = await run(`(() => {
+      const panel = document.getElementById('scroller');
+      const range = document.createRange();
+      range.selectNodeContents(panel.firstChild.lastChild);
+      const r = range.getBoundingClientRect(), box = panel.getBoundingClientRect();
+      return [panel.scrollTop, r.top - box.top, box.bottom - r.bottom];
+    })()`);
+    assert.ok(stats[0] > 0 && stats[1] >= 0 && Math.abs(stats[2]) < 1.1, 'reveal only the line: ' + stats);
+    assert.deepEqual((await use(-2, 'Needle')).pointer, needle.pointer);
+    assert.deepEqual(await state(), original, 'search leaves page, selection and focus untouched');
     assert.ok(await hit((await use(-2, 'Outside')).pointer, '#below'));
     const moved = await state();
     assert.ok(moved[1] > 0);

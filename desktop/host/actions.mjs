@@ -1,7 +1,6 @@
 import { firstOccurrence, nextLocalTime } from './schedule.mjs';
-export { periods as repeatNames, nextOccurrence } from './schedule.mjs';
 import { readFile } from 'node:fs/promises';
-import { digest } from '../shared/content.mjs';
+import { digest, sensitive } from '../shared/content.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
@@ -9,10 +8,9 @@ import { InputError, ensure } from '../shared/spec.mjs';
 import { address } from '../shared/policy.mjs';
 import { createDocument, newFile, table } from './documents.mjs';
 import { localTime } from './luna.mjs';
-import { sensitive } from '../shared/content.mjs';
 
 const run = promisify(execFile);
-export const appNames = {
+const appNames = {
   browser: '默认浏览器',
   edge: 'Microsoft Edge',
   chrome: 'Google Chrome',

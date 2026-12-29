@@ -46,7 +46,7 @@ function fixture(t) {
         space,
         n,
         [{ scope: 'space', kind: 'fact', quote: text, fact: text, ...proposal }],
-        db.pref('epoch'),
+        db.epoch(space),
         line,
       );
     },
@@ -190,11 +190,11 @@ test('a forgotten statement cannot re-enter via old message IDs, compacted summa
     { db, space } = h;
   const proposal = { fact: '绿洲总部', quote: '绿洲总部', scope: 'space' };
   const old = db.say(space, 'user', '记住绿洲总部');
-  assert.equal(db.remember(space, old, [proposal], db.pref('epoch')), 1);
-  const epoch = db.pref('epoch');
+  assert.equal(db.remember(space, old, [proposal], db.epoch(space)), 1);
+  const epoch = db.epoch(space);
   db.updateMemory(db.memories(space)[0].id);
   assert.equal(db.remember(space, old, [proposal], epoch), 0);
-  assert.equal(db.remember(space, old, [proposal], db.pref('epoch')), 0);
+  assert.equal(db.remember(space, old, [proposal], db.epoch(space)), 0);
   assert.equal(h.save('上次是绿洲总部吗', proposal), 0);
   db.boundary('');
   db.pref('settings', { memory: false });

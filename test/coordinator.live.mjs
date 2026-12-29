@@ -50,8 +50,8 @@ async function until(predicate, label) {
     await wait(200);
   }
 }
-async function send(goal, reference) {
-  const id = await app.act({ action: 'send', goal, reference });
+async function send(goal, reference, attachment) {
+  const id = await app.act({ action: 'send', goal, reference, attachment });
   await until(() => ['done', 'failed'].includes(app.db.job(id).state), 'turn');
   const j = app.db.job(id);
   assert.equal(j.state, 'done', j.note);
@@ -71,7 +71,10 @@ async function finish() {
 const filter = k => app.db.jobs('kind=?', k);
 async function approve(j) {
   assert.equal(j.state, 'waiting');
-  assert([cli, ui].includes(j.payload.root));
+  if (kind === 'attachment') {
+    assert.equal(j.payload.root, null);
+    assert.equal(j.payload.inputAttachment?.name, 'release.txt');
+  } else assert([cli, ui].includes(j.payload.root));
   assert.ok(['assignment', 'routine', 'watch'].includes(j.kind));
   console.log('approved fixture', j.title, j.payload.verify || j.kind);
   await app.act({ action: 'approve', id: j.id, rev: j.rev });
@@ -147,7 +150,7 @@ try {
     console.log(
       'PASS fixture remote project via ZCode service contract, real approved CLI revision and syntax check, no remote write',
     );
-  } else await app.act({ action: 'connect' });
+  } else if (kind !== 'attachment') await app.act({ action: 'connect' });
   if (kind === 'reread') {
     await app.runtime.setMode('default');
     const run = worker.run.bind(worker);
@@ -403,10 +406,39 @@ try {
     assert.equal(isolated.pass, true, isolated.note);
     console.log('PASS the review cannot demand a write to the original project');
   }
-  if (kind === 'handoff' || kind === 'chat' || kind === 'all') {
+  if (['handoff', 'attachment', 'chat', 'all'].includes(kind)) {
+    const attached = kind === 'attachment';
+    if (attached) {
+      const space = app.db.pref('current');
+      const other = app.db.space('独立对话');
+      const realPlan = luna.plan.bind(luna);
+      const started = Promise.withResolvers();
+      luna.plan = (...args) => {
+        const request = realPlan(...args);
+        started.resolve();
+        return request;
+      };
+      const turn = send('请直接回答，七乘以九是多少？');
+      await Promise.race([started.promise, turn.then(() => assert.fail('No live planning request'))]);
+      await app.act({ action: 'switch', id: other });
+      await app.act({ action: 'reset', space: other });
+      await app.act({ action: 'switch', id: space });
+      const first = await turn;
+      delete luna.plan;
+      assert.match(app.db.get('SELECT body FROM messages WHERE job=?', first).body, /63|六十三/);
+      console.log('PASS independent conversation reset during live plan');
+      config.device.take = () => ({
+        name: 'release.txt',
+        content: '蓝鲸组件使用 Rust 编写。当前构建号 378。',
+      });
+    }
     await app.act({ action: 'settings', values: { review: true } });
     await send(
-      '交给 ZCode 只读检查 cli 的 README.md，找出组件名称和构建号；然后报告该组件该投放的区域。若文件没明确写区域，请让工作进程暂停并向我提问要选哪个区域，等我回答后再继续。不要猜测区域。',
+      '交给 ZCode 只读检查' +
+        (attached ? '本次附件 release.txt' : ' cli 的 README.md') +
+        '，找出组件名称和构建号；然后报告该组件该投放的区域。若文件没明确写区域，请让工作进程暂停并向我提问要选哪个区域，等我回答后再继续。不要猜测区域。',
+      undefined,
+      attached ? 'release' : undefined,
     );
     const initial = filter('assignment').at(-1);
     assert.equal(initial?.payload.mode, 'inspect');
@@ -416,9 +448,14 @@ try {
     assert.equal(asked.state, 'attention', asked.note);
     assert.match(asked.payload.question, /区域|投放|地区/);
     console.log('question', asked.payload.question);
+    if (attached) {
+      await app.close();
+      delete config.device.take;
+      app = new Assistant(config);
+    }
     const answer = '区域已经定为华南，直接用这个结论，并回报项目实际组件名、构建号。';
     let id;
-    if (kind === 'handoff') {
+    if (kind === 'handoff' || attached) {
       id = await app.act({ action: 'handoff', id: asked.id, rev: asked.rev, answer });
       const successor = app.db.job(id);
       await approve(successor);
@@ -437,7 +474,7 @@ try {
       assert.equal(app.db.all("SELECT 1 FROM messages WHERE role='user' AND body=?", goal).length, 1);
     }
     assert.equal(app.db.job(id).payload.line, asked.payload.line);
-    assert.equal(app.db.job(id).payload.root, cli);
+    assert.equal(app.db.job(id).payload.root, attached ? null : cli);
     await finish();
     const result = app.db.job(id);
     assert.equal(result.state, 'done', result.note);
@@ -445,6 +482,12 @@ try {
     assert.match(result.note, /378/);
     assert.match(result.note, /蓝鲸/);
     assert.equal(app.db.job(asked.id).state, 'archived');
+    if (attached) {
+      assert.equal(app.db.job(asked.id).payload.inputAttachment, undefined);
+      assert.equal(result.payload.inputAttachment, undefined);
+      assert.ok(app.detail(id).history.some(e => e.label.startsWith('ZCode · 请求')));
+      console.log('PASS real ZCode attachment handoff after restart and input cleanup');
+    }
     console.log(
       'PASS question, user answer, approved handoff and independent result review',
       result.note.slice(0, 160),

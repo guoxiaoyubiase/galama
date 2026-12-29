@@ -19,11 +19,14 @@ async function rig(t, { target = 'window', effect, frame } = {}) {
   const calls = [],
     ops = [],
     views = [];
-  const actions = [
-    { kind: 'fill', label: '标题' },
-    { kind: 'fill', label: '正文' },
-    { kind: 'click', label: '预览' },
-  ];
+  const actions =
+    target === 'notepad'
+      ? [{ kind: 'write', label: '空白记事本' }]
+      : [
+          { kind: 'fill', label: '标题' },
+          { kind: 'fill', label: '正文' },
+          { kind: 'click', label: '预览' },
+        ];
   let disposed = 0,
     opened = 0;
   const open = async () => {
@@ -60,7 +63,7 @@ async function rig(t, { target = 'window', effect, frame } = {}) {
     space = db.pref('current');
   const { id } = db.create(space, 'computer', '临时窗口', 'queued', {
     kind: 'computer',
-    goal: '在标题中填写「月报」，再点击预览。',
+    goal: target === 'notepad' ? '打开新记事本写入「周会」' : '在标题中填写「月报」，再点击预览。',
     target,
     approved: true,
     needsApproval: true,
@@ -172,6 +175,30 @@ test('a submitted effect completes once before a new goal is planned', async t =
   );
 });
 
+test('a one-shot write keeps its receipt and releases the lease when steering arrives during execution', async t => {
+  const write = Promise.withResolvers();
+  const { calls, ops, replace, state, job, closed } = await rig(t, {
+    target: 'notepad',
+    effect: () => write.promise,
+  });
+  calls[0].answer(choose(1, '周会'));
+  await tick();
+  assert.equal(state().executing, true);
+  const replacement = replace('写入「日程」');
+  write.resolve();
+  await assert.rejects(replacement, /记事本/);
+  await tick();
+  assert.equal(job().state, 'done');
+  assert.match(job().note, /核实 空白记事本/);
+  assert.deepEqual(
+    ops.map(x => x.value),
+    ['周会'],
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(closed(), 1);
+  assert.equal(state(), undefined);
+});
+
 test('readback failure ends the entire lease, including a pending revision', async t => {
   const readback = Promise.withResolvers();
   const { calls, ops, replace, job } = await rig(t, { effect: () => readback.promise });
@@ -238,17 +265,20 @@ test('preview requires a live job and foreground conversation and drops delayed 
     assert.deepEqual(await frame(extra), { hidden: true });
   assert.equal(pending.length, 0);
   const a = frame();
-  assert.deepEqual(await frame(), { waiting: true });
+  const peer = frame();
   assert.equal(pending.length, 1);
   const bytes = Buffer.from('local test window pixels');
   app.db.pref('current', other);
   pending[0].resolve({ sequence: 1, bytes });
   assert.deepEqual(await a, { hidden: true });
+  assert.deepEqual(await peer, { hidden: true });
   assert.deepEqual(await frame(), { hidden: true });
   app.db.pref('current', space);
   const b = frame();
+  const watching = frame();
   pending[1].resolve({ sequence: 2, bytes });
   assert.deepEqual(await b, { sequence: 2, bytes });
+  assert.deepEqual(await watching, { sequence: 2, bytes });
   await control('pause');
   const c = frame();
   pending[2].reject(new Error('unresponsive'));
@@ -263,4 +293,44 @@ test('preview requires a live job and foreground conversation and drops delayed 
   assert.equal(app.snapshot(space).preview, undefined);
   for (const data of [app.snapshot(space), calls, job()])
     assert.ok(!JSON.stringify(data).includes(JSON.stringify(bytes)));
+});
+
+test('a resumed viewer receives pixels when the shared request reports no change', async t => {
+  const pending = [];
+  const { app, space, control } = await rig(t, {
+    frame: since => {
+      const request = Promise.withResolvers();
+      pending.push({ since, ...request });
+      return request.promise;
+    },
+  });
+  const { preview } = app.snapshot(space);
+  const frame = since => app.act({ action: 'frame', ...preview, since });
+  const pixels = { sequence: 8, bytes: Buffer.from('picture'), pointer: [0.1, 0.4] };
+  const initial = frame(0);
+  pending[0].resolve(pixels);
+  assert.deepEqual(await initial, pixels);
+  const live = frame(8);
+  const resumed = frame(0);
+  const behind = frame(7);
+  assert.equal(pending.length, 2);
+  pending[1].resolve({ same: true });
+  assert.deepEqual(await live, { same: true });
+  assert.deepEqual(await resumed, pixels);
+  assert.deepEqual(await behind, pixels);
+  const late = frame(0);
+  pending[2].resolve({ same: true });
+  assert.deepEqual(await late, pixels);
+  assert.deepEqual(
+    pending.map(p => p.since),
+    [0, 8, 8],
+  );
+  const dropped = frame(8);
+  pending[3].resolve({ unavailable: true });
+  assert.deepEqual(await dropped, { unavailable: true });
+  const reconnect = frame(0);
+  assert.equal(pending[4].since, 0);
+  pending[4].resolve({ ...pixels, sequence: 9 });
+  assert.equal((await reconnect).sequence, 9);
+  await control('stop');
 });

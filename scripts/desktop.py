@@ -5,16 +5,19 @@ import argparse
 import base64
 import ctypes as ct
 import hashlib
+import io
 import json
 import shutil
 import subprocess
 from pathlib import Path
 
+from PIL import Image
+
 import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.5.1"
+VERSION = "0.5.2"
 PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 
@@ -29,6 +32,27 @@ def checked(path, want):
     return path
 
 
+def portraits():
+    # The largest pose in the view is 186 CSS pixels tall. Generate 2x
+    # assets once here, preserving the six full-resolution originals in Git.
+    def resize(image, height):
+        width = round(image.width * height / image.height)
+        thumbnail = image.resize((width, height), Image.Resampling.LANCZOS)
+        thumbnail.info.clear()
+        with io.BytesIO() as output:
+            thumbnail.save(output, format="PNG")
+            return output.getvalue()
+
+    for path in sorted((DESK / "art").glob("*.png")):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError(path)
+        with Image.open(path) as original:
+            image = original.convert("RGBA")
+            yield path.name, resize(image, 372)
+            if path.name == "glm.png":
+                yield "sidebar.png", resize(image, 44)
+
+
 def desktop_files(launcher=None):
     command = ["node", "scripts/runtime.mjs"]
     if launcher:
@@ -38,10 +62,8 @@ def desktop_files(launcher=None):
     for line in modules.splitlines():
         name, data = line.split(b" ", 1)
         entries[name.decode("ascii")] = base64.b64decode(data, validate=True)
-    for image in sorted((DESK / "art").glob("*.png")):
-        if image.is_symlink() or not image.is_file():
-            raise ValueError(image)
-        entries["out/renderer/galama/art/" + image.name] = image.read_bytes()
+    for name, data in portraits():
+        entries["out/renderer/galama/art/" + name] = data
     return entries
 
 
@@ -149,7 +171,9 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
         check=True,
     )
     extras = desktop_files(res / "native/launch.exe")
-    extras["out/renderer/galama/index.html"] = bridge.inlay()
+    extras["out/renderer/galama/index.html"] = bridge.inlay(
+        extras["out/renderer/galama/art/sidebar.png"]
+    )
     integrity = bridge.integrate(archive, res / "app.asar", extras)
     brand(out / exe.name, integrity)
     for name in ("NOTICE", "LICENSE"):

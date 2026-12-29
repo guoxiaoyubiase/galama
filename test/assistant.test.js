@@ -204,6 +204,90 @@ test('missed reminders deliver just once across reopening and unread status is s
   app.db.markRead(id, seen);
   assert.equal(app.db.inbox().length, 0);
 });
+test('a slow file poll does not hold the chat lane, delay reminders or read a cancelled watch', async t => {
+  let now = Date.now();
+  const gate = Promise.withResolvers();
+  const reads = [];
+  const root = 'zcode-remote://test';
+  const { app, db, space } = await fixture(t, {
+    now: () => now,
+    luna: { plan: async () => answer('正常回复') },
+    device: {
+      async remoteSnapshot(_root, signal, file) {
+        reads.push({ signal, file });
+        await gate.promise;
+        return { files: [[file, '新的内容']] };
+      },
+    },
+  });
+  app.setProject(db.thread(space), root);
+  const watch = file =>
+    db.create(space, 'watch', file, 'scheduled', { root, file, stamp: { signature: '-' } });
+  const first = watch('one.txt'),
+    second = watch('two.txt');
+  const alarm = at => db.create(space, 'reminder', '提醒', 'scheduled', { at, repeat: 'once' });
+  const due = alarm(now),
+    later = alarm(now + 10000);
+  try {
+    app.kick();
+    await advance();
+    assert.equal(db.job(due.id).state, 'done');
+    assert.equal(db.job(later.id).state, 'scheduled');
+    assert.equal(reads.length, 1);
+    now += 20000;
+    const id = await app.act({ action: 'send', goal: '你好' });
+    await advance();
+    assert.equal(db.job(id).state, 'done');
+    assert.equal(db.job(later.id).state, 'done');
+    assert.equal(db.history(space).filter(m => m.extra.alarm).length, 2);
+    for (const j of [second, first]) await app.act({ action: 'stop', id: j.id, rev: j.rev });
+    assert.ok(reads[0].signal.aborted);
+  } finally {
+    gate.resolve();
+  }
+  await settle(app);
+  assert.deepEqual(
+    reads.map(r => r.file),
+    ['one.txt'],
+  );
+  assert.equal(db.job(first.id).state, 'stopped');
+  assert.equal(db.job(second.id).state, 'stopped');
+  assert.equal(db.jobs("kind='digest'").length, 0);
+  assert.equal(app.warning, undefined);
+});
+
+test('a failed poll leaves the next approved watch free to produce exactly one digest', async t => {
+  const root = 'zcode-remote://test';
+  const { app, db, space } = await fixture(t, {
+    device: {
+      async remoteSnapshot(_root, signal, file) {
+        if (file === 'first.txt') throw Error('unavailable');
+        return { files: [[file, '新计划']] };
+      },
+    },
+    luna: { explainChange: async () => ({ answer: '已经更新', quote: '新计划' }) },
+  });
+  app.setProject(db.thread(space), root);
+  for (const file of ['first.txt', 'second.txt'])
+    db.create(space, 'watch', file, 'scheduled', {
+      root,
+      file,
+      stamp: { signature: '-' },
+      approved: true,
+      explain: true,
+    });
+  app.kick();
+  await settle(app);
+  const [first, second] = db.jobs("kind='watch'");
+  assert.equal(first.state, 'attention');
+  assert.equal(second.state, 'done');
+  const digests = db.jobs("kind='digest'");
+  assert.equal(digests.length, 1);
+  assert.equal(digests[0].payload.origin, second.id);
+  assert.equal(digests[0].state, 'done');
+  assert.equal(app.warning, undefined);
+});
+
 test('a confirmed action binds to an exact job revision and cannot cancel a changed reminder', async t => {
   const { app, db, space } = await fixture(t);
   const reminder = db.create(space, 'reminder', '回访', 'scheduled', {
@@ -220,16 +304,59 @@ test('a confirmed action binds to an exact job revision and cannot cancel a chan
   assert.equal(db.job(reminder.id).state, 'paused');
   assert.equal(db.job(old.id).state, 'stopped');
 });
+test('reset and memory edits in another conversation preserve a pending reply and citation', async t => {
+  const gate = Promise.withResolvers();
+  const { app, db, space } = await fixture(t, { luna: { plan: () => gate.promise } });
+  const other = db.space('另一个对话');
+  const message = db.say(space, 'user', '本地引用');
+  const id = await app.act({ action: 'send', goal: '你好' });
+  try {
+    await advance();
+    assert.equal(db.job(id).state, 'routing');
+    await app.act({ action: 'reference', message });
+    await app.act({ action: 'switch', id: other });
+    await app.act({ action: 'reset' });
+    db.memorize(other, '另一个对话的约定');
+    db.updateMemory(db.memories(other)[0].id);
+    assert.equal(app.snapshot(space).reference.message, message);
+  } finally {
+    gate.resolve(answer('已回复本对话'));
+  }
+  await settle(app);
+  assert.equal(db.job(id).state, 'done');
+  assert.equal(db.history(space).at(-1).body, '已回复本对话');
+  assert.equal(db.pref('current'), other);
+  assert.doesNotMatch(JSON.stringify(db.history(other)), /已回复本对话/);
+});
+
+test('reset invalidates late actions from the same conversation', async t => {
+  const gate = Promise.withResolvers();
+  const { app, db, space } = await fixture(t, { luna: { plan: () => gate.promise } });
+  const id = await app.act({ action: 'send', goal: '一分钟后提醒我' });
+  try {
+    await advance();
+    await app.act({ action: 'reset', space });
+  } finally {
+    gate.resolve({
+      ...answer('待提醒'),
+      steps: [{ kind: 'reminder', title: '休息', when: '+1', repeat: 'once' }],
+    });
+  }
+  await settle(app);
+  assert.equal(db.job(id).state, 'failed');
+  assert.equal(db.jobs("kind='reminder'").length, 0);
+});
+
 test('no unquoted or forbidden memories, no old summary or late recall after forgetting', async t => {
   const pending = Promise.withResolvers();
   const { app, db, space } = await fixture(t, { luna: { plan: () => pending.promise } });
   const source = db.say(space, 'user', '以后叫我小桥');
   assert.equal(
-    db.remember(space, source, [{ fact: '猜测', scope: 'personal', quote: '从未说过' }], db.pref('epoch')),
+    db.remember(space, source, [{ fact: '猜测', scope: 'personal', quote: '从未说过' }], db.epoch(space)),
     0,
   );
   assert.equal(
-    db.remember(space, source, [{ fact: '小桥', scope: 'personal', quote: '叫我小桥' }], db.pref('epoch')),
+    db.remember(space, source, [{ fact: '小桥', scope: 'personal', quote: '叫我小桥' }], db.epoch(space)),
     1,
   );
   const other = db.space('other');
@@ -244,6 +371,61 @@ test('no unquoted or forbidden memories, no old summary or late recall after for
   assert.equal(db.memories(other).length, 0);
   assert.throws(() => db.memorize(space, '验证码为测试内容'), /记忆/);
 });
+test('answering after restart transfers the original text attachment only to the confirmed successor', async t => {
+  let app;
+  const dir = await workspace(t, () => app.close());
+  const input = { name: 'sales.txt', content: '2026 年销量 23 件' };
+  const seen = [];
+  const open = () =>
+    new Assistant({
+      dir,
+      device: { take: () => ({ ...input }) },
+      luna: {
+        plan: async () => ({
+          ...answer('分析销量'),
+          steps: [{ kind: 'assignment', title: '销量', mode: 'inspect', prompt: '分析附件', checks: [] }],
+        }),
+        judge: async () => ({ pass: true, note: '核对一致' }),
+      },
+      worker: {
+        async run({ payload }) {
+          seen.push(payload.inputAttachment);
+          const eligible = !!payload.predecessor;
+          return {
+            eligible,
+            summary: eligible ? '23 件' : '需要补充时间范围',
+            question: eligible ? undefined : '只算今年吗？',
+            files: [],
+            sources: [{ file: '附件-sales.txt', source: input.content }],
+            evidenceFiles: [],
+            results: [],
+            delta: {},
+          };
+        },
+      },
+    });
+  app = open();
+  await app.act({ action: 'send', goal: '分析附件销量', attachment: 'selected' });
+  await settle(app);
+  const [job] = app.db.jobs("kind='assignment'");
+  assert.equal(job.state, 'attention');
+  assert.equal(job.payload.question, '只算今年吗？');
+  await app.close();
+  app = open();
+  const next = await app.act({ action: 'handoff', id: job.id, rev: job.rev, answer: '仅统计今年' });
+  await settle(app);
+  assert.deepEqual(seen, [input]);
+  assert.equal(app.db.job(job.id).payload.inputAttachment, undefined);
+  const successor = app.db.job(next);
+  assert.equal(successor.state, 'waiting');
+  assert.doesNotMatch(JSON.stringify(app.snapshot()), /2026 年销量/);
+  await app.act({ action: 'approve', id: next, rev: successor.rev });
+  await settle(app);
+  assert.deepEqual(seen, [input, input]);
+  assert.equal(app.db.job(next).state, 'done');
+  assert.equal(app.db.job(next).payload.inputAttachment, undefined);
+});
+
 test('explicitly cited file excludes newer content, verifies bytes and rejects cross-conversation citations', async t => {
   const seen = [];
   const { app, db, space, dir } = await fixture(t, {

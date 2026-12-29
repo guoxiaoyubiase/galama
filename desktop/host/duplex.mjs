@@ -117,11 +117,15 @@ export class Duplex {
     }
     ensure(!this.selecting, '先核对目标窗口，或停止这次操作。');
     if (action === 'replace') {
-      const goal = this.validate(text, this.#seen.length);
+      const goal = this.validate(text, this.#seen.length + Number(this.executing));
       this.replacing = true;
       this.revision++;
       try {
         await submit_text(this, goal);
+      } catch (error) {
+        // Failure while persisting the new goal can leave neither task alive.
+        if (!this._active_task) this.#result.reject(error);
+        throw error;
       } finally {
         this.replacing = false;
       }

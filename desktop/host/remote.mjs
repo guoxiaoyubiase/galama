@@ -203,7 +203,7 @@ export async function inbound(engine, data, signal, track) {
 const pending = state => ['queued', 'routing', 'running', 'checking', 'waiting', 'blocked'].includes(state);
 // The return address stays on the originating Window Host. A route is
 // invalidated when its grant, opt-in, process, port or two-hour lease changes.
-export function returnAllowed(engine, ticket) {
+function returnAllowed(engine, ticket) {
   if (!ticket || !ticket.lease || !engine || engine.closed || engine.now() >= ticket.until) return false;
   const link = record(engine.db);
   if (!link?.linked || link.id !== ticket.id || link.returns !== ticket.lease || link.peer !== ticket.peer)

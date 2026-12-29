@@ -23,8 +23,10 @@ export function createViewer(jobAction) {
   let active,
     job,
     timer,
+    action,
     stream,
     since = 0,
+    unchanged = 0,
     version = 0,
     folded = false,
     large = false;
@@ -62,6 +64,7 @@ export function createViewer(jobAction) {
       stream = video.srcObject = null;
     }
     since = 0;
+    unchanged = 0;
     if (canvas.width) canvas.width = 0;
     text.hidden = false;
     if (text.textContent !== message) text.textContent = message;
@@ -122,6 +125,7 @@ export function createViewer(jobAction) {
     const start = performance.now();
     const usable = () => key === version && active && !folded && !document.hidden;
     if (!usable()) return;
+    timer = undefined;
     let period = 100;
     // A missing reply must not leave the old picture labelled live. Do not
     // start another request until this one has actually settled.
@@ -139,13 +143,19 @@ export function createViewer(jobAction) {
           if (!usable()) return;
           draw(image, result.pointer);
           since = result.sequence;
+          unchanged = 0;
         } finally {
           image.close();
         }
-      } else if (!result.same) {
+      } else if (result.same) {
+        unchanged++;
+      } else {
         period = result.waiting ? 120 : 500;
         clear(result.unavailable ? '暂时无法读取画面，请检查目标窗口或网页。' : '等待画面…');
       }
+      // PrintWindow must repaint even a static document to inspect it.
+      // Back off only for a visible native frame, never during an action.
+      if (since && action && !action.executing && (action.paused || unchanged >= 5)) period = 500;
     } catch {
       if (!usable()) return;
       clear('画面已中断，正在重连…');
@@ -167,6 +177,8 @@ export function createViewer(jobAction) {
   });
   return ({ preview, control, jobs }) => {
     job = preview && jobs.find(j => j.id === preview.id);
+    const previous = action;
+    action = preview && ['window', 'notepad'].includes(preview.target) ? control : undefined;
     if (preview?.token !== active?.token) {
       active = preview;
       folded = large = false;
@@ -174,6 +186,18 @@ export function createViewer(jobAction) {
       box.dataset.frames = '0';
       layout();
       restart();
+    } else if (
+      action &&
+      (previous?.executing !== action.executing ||
+        previous?.count !== action.count ||
+        previous?.revision !== action.revision)
+    ) {
+      // An action or resume can arrive halfway through a slow polling interval.
+      unchanged = 0;
+      if (timer && !folded && !document.hidden) {
+        clearTimeout(timer);
+        tick(version);
+      }
     }
     if (!active) return;
     const read = active.target === 'read';

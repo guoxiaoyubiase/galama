@@ -5,7 +5,6 @@ import { InputError, ensure, text, taskSpec, relativeFile } from '../shared/spec
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { DEFAULT_MODEL, modelId, effort } from './models.mjs';
-export const MODEL = DEFAULT_MODEL;
 const endpoint = 'https://api.openai.com/v1/responses';
 const string = { type: 'string' };
 const clockPattern = '(?:[01][0-9]|2[0-3]):[0-5][0-9]';
@@ -489,7 +488,7 @@ export class Luna {
     this.#key = key?.trim();
   }
   #key;
-  model = MODEL;
+  model = DEFAULT_MODEL;
   effort = 'auto';
   #profile = new AsyncLocalStorage();
   // Each asynchronous execution lane retains the model chosen at launch.
