@@ -33,7 +33,12 @@ try {
       res.end('{"error":{"message":"end of local provider test"}}');
       if (req.url === '/v1/responses') {
         const input = JSON.parse(body);
-        observe({ model: input.model, level: input.reasoning?.effort });
+        const field = input.tools?.find(tool => tool.name === 'Read')?.parameters?.properties?.file_path;
+        observe({
+          model: input.model,
+          level: input.reasoning?.effort,
+          absoluteRead: field?.type === 'string' && /absolute path/i.test(field.description),
+        });
       }
     });
     server.listen(0, '127.0.0.1');
@@ -75,7 +80,7 @@ try {
           timer = setTimeout(() => resolve(null), 45000);
         }),
       ]);
-      assert.deepEqual(request, { model, level });
+      assert.deepEqual(request, { model, level, absoluteRead: true });
       console.log('PASS actual ZCode CLI request to local test receiver', request);
     } finally {
       clearTimeout(timer);

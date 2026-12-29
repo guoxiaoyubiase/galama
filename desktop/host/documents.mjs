@@ -69,6 +69,39 @@ export function columnIssue(fields, files) {
   }
 }
 
+// Keep identifiers intact, including leading zeroes and dotted versions.
+// A plain substring search lets "17" through for "017" or "17.2".
+function wholeField(body, value) {
+  if (typeof value !== 'string' || !value.trim() || value !== value.trim() || value.length > 260)
+    return false;
+  const token = ch => !!ch && /[A-Za-z0-9_]/u.test(ch);
+  let start = body.indexOf(value);
+  while (start >= 0) {
+    const end = start + value.length;
+    const insideWord =
+      (token(value[0]) && token(body[start - 1])) || (token(value.at(-1)) && token(body[end]));
+    const insideNumber =
+      (/^\d/.test(value) && /\d[.,]$/.test(body.slice(Math.max(0, start - 2), start))) ||
+      (/\d$/.test(value) && /^[.,]\d/.test(body.slice(end, end + 2)));
+    if (!insideWord && !insideNumber) return true;
+    start = body.indexOf(value, start + 1);
+  }
+  return false;
+}
+
+// Values are ephemeral. The user sees the verified report, the database
+// retains source locations and hashes, not extracted project data.
+export function reportedFieldIssue(content, sourceTexts, values) {
+  if (
+    !Array.isArray(values) ||
+    values.length > 64 ||
+    values.some(v => !sourceTexts.some(s => wholeField(s, v)))
+  )
+    return '不能从已核对的原文位置逐字取得这些字段，请重新定位完整的名称、编号和数值。';
+  if (values.some(v => !wholeField(content, v)))
+    return '报告中缺少原文的完整字段。请保留名称全称、大小写、版本及编号前导零。';
+}
+
 // For a literal extraction, compare whole rows. Checking that all names
 // and numbers occur somewhere would also accept swapped or duplicated IDs.
 export function copiedRowIssue(rows, items, expected) {
@@ -84,7 +117,8 @@ export function copiedRowIssue(rows, items, expected) {
       !values.some(value => value) ||
       !values.every(
         value =>
-          typeof value === 'string' && docs.some(doc => doc.hashVerified && doc.source.includes(value)),
+          typeof value === 'string' &&
+          docs.some(doc => doc.hashVerified && (!value || wholeField(doc.source, value))),
       )
     )
       return '无法逐字核对表格中的名称和数值，请依据每一项的原文重新提取。';

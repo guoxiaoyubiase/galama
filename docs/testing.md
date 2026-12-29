@@ -1,4 +1,4 @@
-# Galama 0.4.0 验收与复测
+# Galama 0.4.1 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
@@ -9,7 +9,7 @@
 | 范围 | 检查内容 |
 | --- | --- |
 | 构建 | 核对上游 TypeScript、生成结果、70 个运行时源文件的引用关系和 6 张形象。检查 UI、主进程、后台、Window Host 的导入边界 |
-| 本机回归 | 115 项通过。包括 20 项排队、目录冲突、取消、审批、重复派发、跨事项隔离、过期证据、定时去重、记忆和写回冲突 |
+| 本机回归 | 119 项通过。包括 20 项排队、目录冲突、取消、审批、重复派发、跨事项隔离、过期证据、定时去重、记忆和写回冲突 |
 | 升级 | 从 0.3.0 源码创建包含两段历史、记忆、文件、提醒和未完成工作的临时数据库，核对升级、备份和再次启动 |
 | 桌面及恢复 | 已运行任务期间再次用快捷方式进入，保留窗口、后台进程和草稿。页面重载仍用同一进程。主动终止测试用后台后恢复连接与项目服务 |
 | 普通 ZCode 数据 | 各次桌面验收比较 `session`、`message`、`session_input`、`session_entry`、`tasks`、`projects` 和 `session_creation_commands`，前后行数相同。核对顶层窗口未增加、旧插件未挂载 |
@@ -30,6 +30,9 @@
 - 同一个网址的点击和引用曾被拆成两项确认。现在把针对同一次访问的操作合并，让隔离浏览器同时给出原文和操作记录。
 - 模型曾读到正文就提前结束。后台保留原始要求，核对可识别的指定目标、点击次数及本机回读。缺少回读时只重新判断一次，不重放已执行的动作。仍无法核实时交回用户。
 - 并行汇报曾缺少 ZCode 执行方的依据。现在汇总与复核可读取已通过验收的项目名、实际进程退出码和调用次数，单有文字自述不能充当执行凭据。
+- 一次双项目验收中，执行器没有定位到副本中已有的文件。本机接收器确认 ZCode 的 `Read.file_path` 要求绝对路径。后台现在传入当前副本根目录和本步点名、已存在的文件路径。回报中仍使用相对路径。
+- 加入绝对路径后，一次远程项目测试的随机任务编号被误判为卡号。临时目录现在用下划线分隔编号，测试覆盖触发误报的原编号，并验证凭证和卡号仍会被拦截。
+- 出现过表格中名称正确、活动栏却只显示简称的情况。0.4.1 对只读报告和汇总文字增加了逐项核对。测试让真实 ZCode 读取项目，再故意截短第一轮报告里的名称并改错编号，核对审批次数、重新读取、独立复验和原件不变。另有离线用例验证授权不足、复核断线、原文改变、等待答复和次数耗尽时不自动重试。
 - 汇总表曾缩短组件名。现在小表格的逐行摘录会比对完整单元格，独立复核还会检查来源。测试刻意缩短名称、篡改编号、漏掉主体和混用不同项目的版本。
 - 旧版引用和同名文件容易混淆。现在按交付 ID 和内容摘要回读。复核前后重新校验证据，来源变更或丢失时停止。
 - 页面切换曾让屏幕外消息提前变成已读。现在按实际进入视口的消息及任务版本确认，打开 PET 或切换右栏不会一次清空全部未读。
@@ -44,7 +47,7 @@ npm.cmd test
 python test/computer-use/documents.py -v
 node test/computer-use/native.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.4.0-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.4.1-x64').Path
 node test/provider.mjs
 node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --recovery --wide --shortcut
 & (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
@@ -68,7 +71,7 @@ node test/follow.live.mjs --live
 node test/memory.live.mjs --live
 node test/reference.live.mjs --live
 node test/coordinator.live.mjs --live --case=all
-foreach ($scenario in 'verdict','remote','handoff','cross','reports') {
+foreach ($scenario in 'verdict','remote','handoff','cross','reports','reread') {
     node test/coordinator.live.mjs --live "--case=$scenario"
     if ($LASTEXITCODE) { throw "Failed $scenario" }
 }

@@ -428,6 +428,13 @@ async function coordination() {
     await frame.locator('#thread .msg.assistant').last().getByRole('button', { name: '用表情回应' }).click();
     await frame.locator('.reactionPicker:visible').getByText('👍', { exact: true }).click();
     await frame.locator('.meta .reaction').waitFor();
+    for (const [name, language, version] of rows.slice(1)) {
+      const activity = await rail.innerText();
+      assert.ok(
+        activity.includes(name) && activity.includes(language) && activity.includes(version),
+        'Full extracted fields must also appear in activity',
+      );
+    }
     await shoot('line-delivered');
     await tab('文件');
     await rail.locator('.fileLine').first().waitFor();

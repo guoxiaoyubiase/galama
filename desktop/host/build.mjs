@@ -44,7 +44,10 @@ export function approvedPlan(p) {
     if (remoteProject(p.root)) ensure(!id || id === 'node-check', '远程项目只允许在本机副本上检查语法。');
     else ensure(typeof p.root === 'string' && isAbsolute(p.root), '运行验证或自动返工前请先关联项目。');
     ensure(p.needsApproval === true && p.approved === true, '请先确认验证方案与自动返工次数。');
-    ensure(!limit || p.mode === 'produce', '只读任务不自动修改文件。');
+    ensure(
+      !limit || p.mode === 'produce' || (p.mode === 'inspect' && !id && !remoteProject(p.root)),
+      '只允许在已确认的本地只读任务中复查报告。',
+    );
   }
   return { id, limit, label: labels[id] };
 }

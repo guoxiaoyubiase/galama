@@ -138,6 +138,7 @@ export function repeatAssignment(engine, job, addition = '', confirmedHandoff) {
     'build',
     'attempts',
     'gate',
+    'workerReceipt',
     'reviewInput',
     'reviewOnly',
     'obstacle',
@@ -229,7 +230,7 @@ export async function synthesize(engine, job, signal, revision) {
     word: 'Word 正文，第一行为标题，其余各段换行',
   }[p.format];
   const instructions = isReport
-    ? '你是小狐娘。根据各项已经返回的记录，用简明中文综合回答最初的问题，优先比较和归纳，只说有证据的结论。project 为项目名，workerReceipt 是后台执行记录。需要说明执行人时，区分 ZCode CLI 的项目工作和小狐娘的汇总。对照原文保留完整名称和编号，若有 revision 请修正。列清仍未通过的项目，不能宣称已写回项目或做了未执行的步骤。'
+    ? '你是小狐娘。根据各项已经返回的记录，用简明中文综合回答最初的问题，优先比较和归纳，只说有证据的结论。project 为项目名，workerReceipt 是后台执行记录。需要说明执行人时，区分 ZCode CLI 的项目工作和小狐娘的汇总。对照原文保留完整名称（含类别后缀）、版本和编号前导零，若有 revision 请修正。用普通中文汇报，不输出内部状态枚举或协议字段。列清仍未通过的项目，不能宣称已写回项目或做了未执行的步骤。'
     : '你是小狐娘。依据前序资料，生成' +
       format +
       '。只返回正文。request 是用户原始要求，goal 是本次汇总要求。除非用户要求标注来源，表格中的列名和每个数值均保持原样。所有实体名称保留原文全称（含类别后缀），同一来源的各字段放在同一行，编号保留前导零，不在表格内加入来源、解释、脚注、括号或附加列。优先依据 referenceDocuments 的真实原文。记录缺失时不要猜测。若有 revision，修正草稿中的错误后返回完整结果。';

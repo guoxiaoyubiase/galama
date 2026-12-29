@@ -148,6 +148,48 @@ try {
       'PASS fixture remote project via ZCode service contract, real approved CLI revision and syntax check, no remote write',
     );
   } else await app.act({ action: 'connect' });
+  if (kind === 'reread') {
+    await app.runtime.setMode('default');
+    const run = worker.run.bind(worker);
+    const inputs = [];
+    worker.run = async (...args) => {
+      const [j, , , , repair] = args;
+      inputs.push(!!repair);
+      assert.equal(j.payload.mode, 'inspect');
+      assert.equal(j.payload.verify, '');
+      const result = await run(...args);
+      assert.ok(result.workerReceipt.modelCalls > 0);
+      assert.ok(result.sources.some(s => s.file === 'README.md' && s.hashVerified));
+      assert.equal(result.files.length, 0);
+      // Exercise rejection with one deliberate report error. No fabricated
+      // file evidence, execution receipt or reviewer in either iteration.
+      if (!repair) result.summary = '组件名称为蓝鲸，开发语言 Rust，构建号为 783。';
+      return result;
+    };
+    await send(
+      '让 ZCode 只读检查 cli 项目的 README.md，把完整组件名称、语言和原始构建号直接告诉我，不要生成任何文件。',
+    );
+    const task = filter('assignment').at(-1);
+    assert.equal(task.payload.mode, 'inspect');
+    assert.match(task.payload.approval, /只读报告.*重新读取.*1 次/);
+    await approve(task);
+    await finish();
+    const final = app.db.job(task.id);
+    assert.equal(final.state, 'done', final.note);
+    assert.deepEqual(inputs, [false, true]);
+    assert.deepEqual(
+      final.payload.attempts.map(a => a.passed),
+      [false, true],
+    );
+    assert.equal(app.db.get('SELECT count(*) n FROM files WHERE job=?', task.id).n, 0);
+    assert.match(final.note, /蓝鲸组件/);
+    assert.match(final.note, /378/);
+    assert.doesNotMatch(final.note, /783/);
+    assert.equal(await readFile(join(cli, 'README.md'), 'utf8'), '蓝鲸组件使用 Rust 编写。当前构建号 378。');
+    console.log(
+      'PASS fault injection, two actual CLI reads, one approved report correction, unchanged project, both reviews live',
+    );
+  }
   if (kind === 'verdict') {
     const realJudge = luna.judge.bind(luna);
     let runs = 0,
@@ -232,11 +274,11 @@ try {
     console.log(
       'PASS final review rejects a shortened name and changed build number and accepts the exact row',
     );
-    const verify = value =>
+    const verify = (value, name = '蓝鲸组件') =>
       luna.judge(
         { mode: 'inspect', prompt: '只读核对 README.md 并回报组件、语言及实际构建号。' },
         {
-          summary: '蓝鲸组件使用 Rust 编写，构建号为 ' + value + '。',
+          summary: name + '使用 Rust 编写，构建号为 ' + value + '。',
           sources: items[0].referenceDocuments,
           delta: { added: [], modified: [], removed: [], unmeasuredEntries: 0 },
           use: { requests: ['readFile README.md'] },
@@ -248,7 +290,24 @@ try {
     assert.deepEqual(accepted.references[0], { file: 'README.md', first: 1, last: 1 });
     const rejected = await verify('783');
     assert.equal(rejected.pass, false, rejected.note);
-    console.log('PASS verified report line references, changed figure rejected');
+    const abbreviated = await verify('378', '蓝鲸');
+    assert.equal(abbreviated.pass, false, abbreviated.note);
+    const summary = async name =>
+      luna.reviewComposition(
+        {
+          request: '只读原文并汇报组件名称、语言和构建号。',
+          goal: '核对原始字段。',
+          format: 'report',
+          items,
+          content: name + '使用 Rust，构建号 378。',
+        },
+        AbortSignal.timeout(90000),
+      );
+    const full = await summary('蓝鲸组件');
+    assert.equal(full.pass, true, full.note);
+    const short = await summary('蓝鲸');
+    assert.equal(short.pass, false, short.note);
+    console.log('PASS verified report line references, changed figure and abbreviated names rejected');
   }
   if (kind === 'missing' || kind === 'all') {
     const scheduledRun = {
@@ -562,7 +621,7 @@ try {
       const result = filter('report').at(-1);
       assert.equal(result.state, 'done', result.note);
       assert.ok(result.payload.review.pass);
-      for (const part of ['蓝鲸', '白鹭', '378', '629']) assert.ok(result.note.includes(part), part);
+      for (const part of ['蓝鲸组件', '白鹭组件', '378', '629']) assert.ok(result.note.includes(part), part);
       console.log('PASS two real ZCode reads, combined text report and independent evidence review');
     } else {
       const row = app.db.get('SELECT * FROM files WHERE job=?', tasks[1].id);
@@ -606,7 +665,7 @@ try {
     const f = app.db.get('SELECT * FROM files WHERE job=?', c.id);
     const doc = await verifiedFile(f);
     assert.equal(f.title.endsWith('.xlsx'), true);
-    for (const part of ['Rust', 'Kotlin', '378', '629', '蓝鲸', '白鹭'])
+    for (const part of ['Rust', 'Kotlin', '378', '629', '蓝鲸组件', '白鹭组件'])
       assert.ok(doc.includes(Buffer.from(part)), part);
     await app.close();
     app = new Assistant(config);

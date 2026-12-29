@@ -684,3 +684,45 @@ test('Bunny model preset selection updates persisted scopes, custom selections a
   assert.equal((await app.runtime.policy()).workerEffort, 'low');
   assert.equal(db.settings().assistantEffort, 'low');
 });
+
+test('the host only budgets report rereads when the original card requires an explicit decision', async t => {
+  const { app, db, space } = await open(t);
+  await app.act({ action: 'connect' });
+  app.luna.ready = true;
+  const { route } = await import('../desktop/host/turns.mjs');
+  async function inspect(mode, verify = '') {
+    await app.runtime.setMode(mode);
+    const goal = '只读核对版本' + mode + verify;
+    app.luna.plan = async () => ({
+      reply: '准备核对',
+      steps: [
+        {
+          kind: 'assignment',
+          mode: 'inspect',
+          title: goal,
+          prompt: '读取 README.md，核对名称。',
+          checks: [],
+          verify,
+        },
+      ],
+      remember: [],
+      intentOnly: true,
+    });
+    const turn = await app.act({ action: 'send', space, goal });
+    await route(app, db.job(turn), new AbortController().signal);
+    return db.jobs("kind='assignment'").find(j => j.title === goal);
+  }
+  const quiet = await inspect('follow');
+  assert.equal(quiet.state, 'queued');
+  assert.equal(quiet.payload.repairLimit, 0);
+  const approved = await inspect('default');
+  assert.equal(approved.state, 'waiting');
+  assert.equal(approved.payload.repairLimit, 1);
+  assert.equal(approved.payload.needsApproval, true);
+  assert.match(approved.payload.approval, /只读报告.*重新读取.*1 次/);
+  assert.ok(!approved.payload.approved);
+  const testPlan = await inspect('default', 'node-test');
+  assert.equal(testPlan.state, 'waiting');
+  assert.equal(testPlan.payload.repairLimit, 0);
+  assert.doesNotMatch(testPlan.payload.approval, /重新读取/);
+});

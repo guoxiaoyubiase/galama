@@ -230,7 +230,25 @@ export async function runAssignment(engine, job, signal) {
       calls: p.reviewOnly ? 0 : result.use?.calls,
       tokens: p.reviewOnly ? 0 : result.use?.tokens,
     });
-    const retry = reviewRetry(budget, !passed && canRepair && round <= limit && saved.files.length > 0);
+    // A rejected read-only report has no files to stage. A paid reread
+    // must have been covered by the original approval, and is never a
+    // recovery action for failed verification, missing evidence or a pause.
+    const reread =
+      p.mode === 'inspect' &&
+      fromVerifier &&
+      eligible &&
+      !p.reviewOnly &&
+      !saved.files.length &&
+      result.sources.length > 0 &&
+      !sensitive(result.summary);
+    const retry = reviewRetry(
+      budget,
+      !passed &&
+        canRepair &&
+        !p.reviewOnly &&
+        round <= limit &&
+        (p.mode === 'inspect' ? reread : saved.files.length > 0),
+    );
     if (retry.retry) {
       earlierRounds.push(proofOfAttempt(result, round, reason));
       budget.reviewRetries = retry.reviewRetries;

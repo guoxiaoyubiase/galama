@@ -147,6 +147,20 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
     '任务可能含有凭证，请去除后再试。',
   );
   let warning = approval(p, settings, input, scope);
+  // Only extend an existing, explicit approval. A simple inspection keeps
+  // its original cost and never silently acquires paid retry permission.
+  if (
+    warning &&
+    p.kind === 'assignment' &&
+    p.mode === 'inspect' &&
+    p.root &&
+    !p.verify &&
+    !remoteProject(p.root) &&
+    settings.repairLimit
+  ) {
+    p.repairLimit = settings.repairLimit;
+    warning += ' 只读报告未通过时，最多重新读取并复核 ' + p.repairLimit + ' 次，可能增加费用。不会修改文件。';
+  }
   // A composition retry can only be charged if disclosed on its own approval
   // or explicitly covered by each approved input of a dependent document.
   if (p.kind === 'compose' && settings.repairLimit && p.depends?.length) {

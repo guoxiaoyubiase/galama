@@ -9,9 +9,25 @@ import { basename, dirname, join } from 'node:path';
 import { runAssignment } from '../desktop/host/rework.mjs';
 import { runBuild, testManifest } from '../desktop/host/build.mjs';
 import { scan, verifiedFile } from '../desktop/host/files.mjs';
-import { digest } from '../desktop/shared/content.mjs';
+import { digest, sensitive } from '../desktop/shared/content.mjs';
 import { Store } from '../desktop/host/store.mjs';
-import { instruction, incompleteReason, originalProof } from '../desktop/host/zcode.mjs';
+import { instruction, incompleteReason, originalProof, runDirectory } from '../desktop/host/zcode.mjs';
+
+test('digit-heavy task IDs do not trip the credential check on absolute CLI paths', () => {
+  const id = '70128848-4075-4184-8735-41547061ad30';
+  const dir = process.cwd();
+  assert.ok(sensitive('/runs/' + id + '/work'));
+  const base = runDirectory(dir, id);
+  assert.notEqual(base, runDirectory(dir, id.slice(0, -1) + '1'));
+  assert.throws(() => runDirectory(dir, '../' + id.slice(3)));
+  const scratch = join(base, 'work');
+  const workspace = { scratch, files: new Map([['README.md', {}]]) };
+  const job = { mode: 'inspect', prompt: '检查 README.md' };
+  assert.equal(sensitive(instruction(job, null, null, workspace)), false);
+  for (const prompt of ['口令=placeholder', '1234-5678-9012-3456']) {
+    assert.ok(sensitive(instruction({ ...job, prompt }, null, null, workspace)));
+  }
+});
 
 test('the selected project is the current directory; incomplete reports give a bounded, checked reason', () => {
   const prompt = instruction({
@@ -20,8 +36,31 @@ test('the selected project is the current directory; incomplete reports give a b
     prompt: '查看项目 README.md',
   });
   assert.match(prompt, /"ui" 的根目录副本/);
-  assert.match(prompt, /\.\/README\.md/);
+  assert.match(prompt, /查看项目 README\.md/);
   assert.doesNotMatch(prompt, /private-parent/);
+  const scratch = join(process.cwd(), 'test 中文', 'work');
+  const expected = join(scratch, 'README.md').replaceAll('\\', '/');
+  const launch = instruction(
+    {
+      root: join(process.cwd(), 'private-parent', 'ui'),
+      mode: 'inspect',
+      prompt: '只读查看 README.md 与未提供的 note.md，然后汇报。',
+    },
+    undefined,
+    undefined,
+    {
+      scratch,
+      files: new Map([
+        ['README.md', {}],
+        ['hidden.md', {}],
+        ['../note.md', {}],
+      ]),
+    },
+  );
+  const spec = JSON.parse(launch.split('\n').at(-1));
+  assert.deepEqual(spec.workspace, { directory: scratch.replaceAll('\\', '/'), known: [expected] });
+  assert.match(launch, /绝对路径/);
+  assert.doesNotMatch(launch, /private-parent|hidden\.md/);
   const long = instruction({ root: process.cwd(), prompt: '检查两个组件', context: '示例"'.repeat(10000) });
   assert.match(long, /检查两个组件/);
   assert.match(long, /已省略/);
@@ -267,7 +306,7 @@ test('review evidence resolves only to authenticated nonblank line ranges in thi
       { summary: '378', sources: [{ file: 'README.md', source, hashVerified }], use: {} },
     );
   };
-  const valid = { document: 1, first: 3, last: 3 };
+  const valid = { document: 1, first: 3, last: 3, values: ['378'] };
   const verified = await judge([valid]);
   assert.equal(verified.pass, true);
   assert.deepEqual(verified.references, [{ file: 'README.md', first: 3, last: 3 }]);
@@ -279,6 +318,9 @@ test('review evidence resolves only to authenticated nonblank line ranges in thi
     { first: 1.5 },
     { last: 5 },
     { first: 2, last: 2 },
+    { values: ['78'] },
+    { values: ['00378'] },
+    { values: ['构建号'] },
     { document: 'other.md' },
     { document: 2 },
   ]) {
@@ -436,4 +478,65 @@ test('a changed reference during an otherwise passing review cannot become new w
   assert.equal(latest().state, 'attention');
   assert.equal(latest().payload.reads, undefined);
   assert.equal(latest().payload.gate.verdict.outcome, 'fail');
+});
+
+test('an explicitly approved reread only retries a rejected report, never an unanswered question or lost verdict', async t => {
+  for (const mode of ['reject', 'denied', 'offline', 'question', 'changed', 'exhausted']) {
+    const { engine, db, root, latest, run } = await setup(t, {
+      mode: 'inspect',
+      verify: '',
+      repairLimit: mode === 'denied' ? 0 : 1,
+      prompt: '只读取 README.md，汇报组件名称。',
+    });
+    const original = '青石组件使用 PHP。';
+    const file = join(root, 'README.md');
+    await writeFile(file, original);
+    let calls = 0;
+    engine.worker.run = async (work, _signal, _progress, _prior, repair) => {
+      calls++;
+      assert.equal(work.payload.mode, 'inspect');
+      if (calls === 2) {
+        assert.equal(repair.round, 2);
+        assert.deepEqual(repair.files, []);
+        assert.match(instruction(work.payload, repair), /权限仍是只读/);
+        assert.doesNotMatch(instruction(work.payload, repair), /初稿已经置入/);
+      }
+      return {
+        use: { calls: 1, tokens: 100 },
+        results: [],
+        files: [],
+        eligible: mode !== 'question',
+        repairable: true,
+        sources: [
+          { file: 'README.md', source: original, projectDigest: digest(original), hashVerified: true },
+        ],
+        baseline: 'v1',
+        summary: calls === 1 ? '青石' : '青石组件',
+        question: mode === 'question' ? '请指明区域。' : undefined,
+        workerReceipt: {
+          executor: 'ZCode CLI',
+          mode: 'inspect',
+          modelCalls: 1,
+          model: 'gpt-6-luna',
+          exitCode: 0,
+        },
+        evidenceFiles: [],
+        delta: {},
+      };
+    };
+    engine.luna.judge = async () => {
+      if (mode === 'offline') throw Error('offline');
+      if (mode === 'changed') await writeFile(file, 'new contents');
+      return calls === 2 && mode === 'reject'
+        ? { pass: true, note: '名称完整' }
+        : { pass: false, note: '名称缩写了' };
+    };
+    await run();
+    const row = latest();
+    assert.equal(row.state, mode === 'reject' ? 'done' : 'attention', mode);
+    assert.equal(calls, ['exhausted', 'reject'].includes(mode) ? 2 : 1, mode);
+    assert.equal(row.payload.attempts.length, calls, mode);
+    assert.equal(db.get('SELECT count(*) n FROM files').n, 0);
+    if (mode !== 'changed') assert.equal(await readFile(file, 'utf8'), original);
+  }
 });

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encode, table, copiedRowIssue } from '../desktop/host/documents.mjs';
+import { encode, table, copiedRowIssue, reportedFieldIssue } from '../desktop/host/documents.mjs';
 import { address as canonical } from '../desktop/shared/policy.mjs';
 
 test('only canonical named HTTPS URLs, no ambiguous protocols, whitespace, accounts or local addresses', () => {
@@ -75,4 +75,22 @@ test('literal sheets compare complete names, codes and row associations against 
   ])
     assert.ok(copiedRowIssue([rows[0], ...invalid], projects, expected));
   assert.ok(copiedRowIssue(rows, projects, [expected[1], { ...expected[0], item: 2 }]));
+});
+
+test('reported values retain full names, whole words, leading zeros and dotted versions', () => {
+  const source = '南风组件使用 Go，当前版本 3.7.02，发行批次 004。';
+  const values = ['南风组件', 'Go', '3.7.02', '004'];
+  assert.equal(reportedFieldIssue('**南风组件** | Go | 3.7.02 | 004', [source], values), undefined);
+  for (const bad of [
+    '南风使用 Go，3.7.02，004',
+    '南风组件使用 Gopher，3.7.02，004',
+    '南风组件使用 Go，3.7.02.3，004',
+    '南风组件使用 Go，3.7.02，1004',
+  ]) {
+    assert.match(reportedFieldIssue(bad, [source], values), /缺少/);
+  }
+  for (const invalid of [['3.7'], ['04'], ['go'], [''], ['Go', null], ['Linux'], {}, undefined]) {
+    assert.match(reportedFieldIssue(source, [source], invalid), /原文/);
+  }
+  assert.equal(reportedFieldIssue('观点归纳可以改写', [source], []), undefined);
 });
