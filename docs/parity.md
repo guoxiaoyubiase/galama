@@ -1,4 +1,4 @@
-# Galama 0.7.0 的 Bunny 功能验收
+# Galama 0.8.0 的 Bunny 功能验收
 
 截至 2026 年 12 月 29 日，按下表的 **20 组使用场景**，14 组主要路径跑通，6 组部分覆盖。按整组计算为 **70%**。若每个部分覆盖项记半分，(14 + 6 × 0.5) ÷ 20 得 **85%**。这是本项目对功能范围的估算。各组权重相同，没有按代码行数、移植文件数或测试用例数计分，也没有将未验证的功能算作通过。
 
@@ -31,7 +31,7 @@
 
 这两种算法采用相同的分母。按主流程跑通计数，14 ÷ 20 为 70%。把另外 6 组各计 0.5 分时才得到 85%。半分是约定的权重，不能用来估算剩余工时。这里的 20 组按本项目的使用场景划分，包含 ZCode 适配项。MiniMax 没有为 Galama 提供官方覆盖率评定。
 
-0.7.0 扩大了第 16、17 组的可执行范围。桌宠作为统一的操作和通知入口，沿用原分组，不额外加分。跨窗口和跨对话有新增实测，两个组仍保留“部分”。上游公开仓库中的 [Computer Use 入口](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/computer-use/index.ts) 未提供其 Windows 后台桌面的完整实现。Galama 使用已批准的本机窗口，与 [MiniMax 的桌面产品说明](https://code.minimax.cn/docs/code/desktop/computer-use)仍有差距。
+0.8.0 在第 1 组增加了角色分层动画、触摸反馈和可选桌面漫步，沿用原来的评分。0.7.0 扩大了第 16、17 组的可执行范围。桌宠作为统一的操作和通知入口，沿用原分组，不额外加分。跨窗口和跨对话有新增实测，两个组仍保留“部分”。上游公开仓库中的 [Computer Use 入口](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/computer-use/index.ts) 未提供其 Windows 后台桌面的完整实现。Galama 使用已批准的本机窗口，与 [MiniMax 的桌面产品说明](https://code.minimax.cn/docs/code/desktop/computer-use)仍有差距。
 
 ### 同一请求在三个入口的处理方式
 

@@ -67,3 +67,19 @@ export function restorePosition(saved, screen) {
     y: clamp(work.y + work.height * saved.v, work.y + 1, work.y + work.height),
   };
 }
+
+// A stroll never leaves the current work area or drifts across the desktop.
+// The centre of the last manually saved position remains the home base.
+export function planStroll(bounds, work, homeX, scale, manual, random = Math.random()) {
+  const { x, width } = bounds,
+    centre = x + width / 2;
+  const reach = (180 * scale) / 100;
+  const step = (32 * ((148 * scale) / 100) * 1.08) / 414;
+  const left = Math.min(x - work.x, centre - homeX + reach);
+  const right = Math.min(work.x + work.width - width - x, homeX + reach - centre);
+  const direction = left > right ? -1 : 1;
+  const room = Math.floor(Math.max(left, right) / step);
+  if (room < 1) return;
+  const count = Math.min(room, manual ? 3 : 5 + Math.floor(random * 5));
+  return { step, direction, count };
+}

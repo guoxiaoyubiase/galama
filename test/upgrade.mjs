@@ -49,6 +49,8 @@ for (let i = 0; i < 2; i++) {
     assert.equal(snapshot.home, space);
     assert.equal(snapshot.spaces.length, 2);
     assert.equal(snapshot.settings.mini, true);
+    assert.equal(snapshot.settings.petMotion, true);
+    assert.equal(snapshot.settings.petRoam, false);
     assert.equal(snapshot.settings.pose, 'focus');
     assert.equal(snapshot.settings.review, true);
     assert.equal(snapshot.memories[0].fact, '小册子统一用 A5');

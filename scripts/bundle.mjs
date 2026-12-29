@@ -6,6 +6,7 @@ const built = await build({
   write: false,
   platform: 'browser',
   minifyWhitespace: true,
+  minifyIdentifiers: true,
   format: 'iife',
   charset: 'utf8',
   target: 'chrome128',

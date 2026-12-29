@@ -1,8 +1,9 @@
-import { showArt } from './art.js';
+import { createPlayer } from './pet-player.js';
 import { ongoing, needed, scheduled } from '../shared/labels.mjs';
 import { bridge } from './bridge.js';
 import { $, svg, span } from './dom.js';
-export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
+let players;
+export function updateProfile(state, theme, celebrate, myTurns) {
   if (!state) return;
   const s = state.settings;
   document.documentElement.dataset.theme =
@@ -30,19 +31,19 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
               : '';
   status.className = need.length ? 'needs' : typing || work.length ? 'working' : '';
   status.replaceChildren(...(text ? [span('', 'dot'), span(text)] : []), svg('down'));
-  const pose =
-    s.pose !== 'auto'
-      ? s.pose
+  if (!document.documentElement.classList.contains('mini')) {
+    players ??= [createPlayer($('avatar')), createPlayer($('portrait'))];
+    const mode = need.length
+      ? 'wave'
       : typing
         ? 'study'
         : work.length
           ? 'focus'
-          : Date.now() < poseUntil
+          : celebrate
             ? 'success'
-            : ['pet', 'pet', 'wave', 'pet', 'glm'][activePose % 5];
-  if (!document.documentElement.classList.contains('mini')) {
-    showArt($('avatar'), pose);
-    showArt($('portrait'), pose);
+            : 'pet';
+    for (const player of players)
+      player.show(s.pose === 'auto' ? mode : s.pose, mode, s.petMotion !== false, mode === 'pet');
   }
   $('identity').title = text ? '小狐娘 · ' + text : '自定义小狐娘';
   $('railButton')?.classList.toggle('attention', !!need.length);

@@ -14,11 +14,13 @@ export async function showArt(img, key) {
     if (img.dataset.pose !== key) return;
     // Let the next render retry the same pose after a read or decode failure.
     delete img.dataset.pose;
+    delete img.dataset.art;
     img.onerror = null;
     img.src = fallback;
   }
   const src = await request.catch(failed);
   if (img.dataset.pose !== key) return;
   img.onerror = failed;
+  img.dataset.art = key;
   img.src = src;
 }

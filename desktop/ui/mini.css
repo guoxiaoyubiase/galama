@@ -277,9 +277,6 @@ html.mini,
   gap: 3px;
 }
 
-.desktopPet.carried #avatar {
-  transform: translateY(-2px) rotate(-3deg);
-}
 .desktopPet .petMessage {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -287,9 +284,4 @@ html.mini,
 }
 .desktopPet #shell #profile {
   flex-shrink: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .desktopPet.carried #avatar {
-    transform: none;
-  }
 }

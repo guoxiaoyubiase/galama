@@ -32,7 +32,13 @@ export function petStatus(data, scheduled, now = Date.now()) {
             : job
               ? '收到新进展'
               : '收到新回复';
-    return { text, delay: 10000 - fresh };
+    const reaction =
+      job?.state === 'failed' || job?.kind === 'reminder'
+        ? 'wave'
+        : !job || job.state === 'done' || job.kind === 'turn'
+          ? 'success'
+          : 'glm';
+    return { text, reaction, delay: 10000 - fresh };
   }
   const at = !data.settings.pause && data.settings.proactive && scheduled[0]?.at;
   const until = at ? at - now : Infinity;

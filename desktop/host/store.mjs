@@ -39,6 +39,8 @@ export const defaults = Object.freeze({
   desktopPet: false,
   petScale: 100,
   petQuiet: false,
+  petMotion: true,
+  petRoam: false,
   petInertia: false,
   pause: false,
   quietStart: '',

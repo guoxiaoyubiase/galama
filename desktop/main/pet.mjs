@@ -6,7 +6,16 @@ import { ensure, safeError } from '../shared/spec.mjs';
 
 import { petScales, poses } from '../shared/labels.mjs';
 
-import { home, inside, petBounds, petGlide, rememberPosition, restorePosition } from './pet-geometry.mjs';
+import { stride } from '../shared/pet-steps.mjs';
+import {
+  home,
+  inside,
+  petBounds,
+  petGlide,
+  planStroll,
+  rememberPosition,
+  restorePosition,
+} from './pet-geometry.mjs';
 const shortcut = 'Control+Alt+F10';
 export function createPet({
   BaseWindow,
@@ -28,6 +37,12 @@ export function createPet({
     placement,
     drag,
     glide,
+    idleTimer,
+    walk,
+    moving = false,
+    ready = false,
+    hover = false,
+    occupied = false,
     registered = false,
     operator,
     prefs = {},
@@ -50,6 +65,62 @@ export function createPet({
     const { width, height } = win.contentView.children[0].getBounds();
     return { x, y, width, height };
   }
+  function canWalk() {
+    return (
+      present() &&
+      enabled &&
+      !operator &&
+      !occupied &&
+      !glide &&
+      !drag &&
+      moving &&
+      ready &&
+      !prefs.petQuiet &&
+      prefs.petMotion &&
+      ['auto', 'pet', 'wave'].includes(prefs.pose)
+    );
+  }
+  function pauseWalk() {
+    clearTimeout(idleTimer);
+    idleTimer = undefined;
+    if (!walk) return;
+    clearInterval(walk.timer);
+    walk = undefined;
+    if (present()) {
+      rememberBounds();
+      send('pet', { kind: 'walk' });
+    }
+  }
+  function schedule() {
+    if (!canWalk() || (!walk?.manual && (hover || !prefs.petRoam))) return pauseWalk();
+    if (!walk && !idleTimer) idleTimer = setTimeout(() => stroll(false), 25000 + Math.random() * 35000);
+  }
+  function stroll(manual) {
+    pauseWalk();
+    if (!canWalk() || (!manual && (hover || !prefs.petRoam))) return;
+    const bounds = currentBounds();
+    const area = screen.getDisplayNearestPoint(inside(anchor)).workArea;
+    const plan = planStroll(bounds, area, restorePosition(placement, screen).x, prefs.petScale, manual);
+    if (!plan) return;
+    const clock = () => performance.timeOrigin + performance.now();
+    plan.start = clock() + 100;
+    send('pet', { kind: 'walk', plan });
+    let previous = bounds.x;
+    const timer = setInterval(() => {
+      if (!canWalk()) return pauseWalk();
+      const frame = stride(plan, clock());
+      const x = Math.round(bounds.x + frame.distance);
+      if (previous !== x) {
+        win.setBounds({ ...bounds, x });
+        previous = x;
+      }
+      if (frame.done) {
+        pauseWalk();
+        schedule();
+      }
+    }, 16);
+    walk = { timer, manual };
+  }
   function settle() {
     clearInterval(glide);
     glide = undefined;
@@ -57,6 +128,7 @@ export function createPet({
     rememberBounds();
     placement = rememberPosition(anchor, screen.getDisplayNearestPoint(inside(anchor)));
     if (enabled) save(placement).catch(() => {});
+    schedule();
   }
   function release(input) {
     const { last, vx, vy } = drag;
@@ -89,6 +161,8 @@ export function createPet({
     }, 16);
   }
   function destroy() {
+    pauseWalk();
+    moving = ready = hover = false;
     clearInterval(glide);
     glide = undefined;
     drag = undefined;
@@ -101,11 +175,13 @@ export function createPet({
   }
   function relocate() {
     if (!present()) return;
+    pauseWalk();
     clearInterval(glide);
     drag = glide = undefined;
     anchor = restorePosition(placement, screen);
     position();
     send('pet', 'resize');
+    schedule();
   }
   function rememberBounds() {
     const bounds = currentBounds();
@@ -115,6 +191,7 @@ export function createPet({
     if (!present() || owner !== win || details.isEditable) return;
     event.preventDefault();
     if (glide) settle();
+    pauseWalk();
     const update = values => {
       if (win === owner && enabled) call({ action: 'settings', values }).catch(() => {});
     };
@@ -141,6 +218,12 @@ export function createPet({
       settle();
       send('pet', 'resize');
     };
+    const perform = (label, name) => ({
+      label,
+      click: () => {
+        if (win === owner && enabled && !operator && moving) send('pet', { kind: 'gesture', name });
+      },
+    });
     const items = [{ label: '打开小狐娘', click: () => open() }];
     if (operator) {
       const { token } = operator;
@@ -158,8 +241,37 @@ export function createPet({
         { label: '待处理', click: () => showPanel('decisions') },
         { label: '待办与跟进', click: () => showPanel('plans') },
         { type: 'separator' },
+        {
+          label: '动作',
+          enabled: moving && !operator,
+          submenu: [
+            perform('摸摸头', 'pet'),
+            perform('眨眨眼', 'wink'),
+            perform('欢呼', 'cheer'),
+            perform('打个盹', 'nap'),
+            {
+              label: '走两步',
+              enabled: canWalk(),
+              click: () => {
+                if (win === owner) stroll(true);
+              },
+            },
+          ],
+        },
         { label: '形象', submenu: choices(poses, 'pose') },
         { label: '大小', submenu: choices(petScales, 'petScale') },
+        {
+          label: '角色动画',
+          type: 'checkbox',
+          checked: !!prefs.petMotion,
+          click: item => update({ petMotion: item.checked }),
+        },
+        {
+          label: '空闲漫步',
+          type: 'checkbox',
+          checked: !!prefs.petRoam,
+          click: item => update({ petRoam: item.checked }),
+        },
         {
           label: '拖动惯性',
           type: 'checkbox',
@@ -192,7 +304,12 @@ export function createPet({
         { type: 'separator' },
         { label: '隐藏桌面 PET', click: () => update({ desktopPet: false }) },
       );
-    Menu.buildFromTemplate(items).popup({ window: owner });
+    Menu.buildFromTemplate(items).popup({
+      window: owner,
+      callback: () => {
+        if (win === owner) schedule();
+      },
+    });
   }
   function show(saved) {
     size = { width: 170, height: 224 };
@@ -266,6 +383,8 @@ export function createPet({
   function set(data = {}) {
     enabled = !!data.desktopPet;
     operator = data.operator;
+    occupied = !!(data.busy || data.unread);
+    schedule();
     if (operator && glide) settle();
     if (operator && !registered) {
       try {
@@ -293,10 +412,17 @@ export function createPet({
     send('update');
   }
   function geometry(input) {
-    if (input.kind === 'size' && Number.isFinite(input.width) && Number.isFinite(input.height)) {
+    if (input.kind === 'motion') {
+      moving = input.moving === true;
+      ready = input.ready === true;
+      hover = input.hover === true;
+      schedule();
+    } else if (input.kind === 'size' && Number.isFinite(input.width) && Number.isFinite(input.height)) {
       if (glide) settle();
+      pauseWalk();
       size = { width: input.width, height: input.height };
       position();
+      schedule();
     } else if (input.kind === 'shape' && win.setShape && !drag) {
       // Windows rounds physical edges outwards, Chromium rounds its CSS
       // viewport separately. A one-DIP difference at 125/150/175% is valid.
@@ -333,6 +459,7 @@ export function createPet({
       }
     } else if (input.kind === 'drag') {
       if (glide) settle();
+      pauseWalk();
       const pointer = screen.getCursorScreenPoint(),
         b = currentBounds();
       drag = {
@@ -359,6 +486,7 @@ export function createPet({
       position(false, pointer);
     } else if (input.kind === 'drop' && drag) {
       release(input);
+      schedule();
     } else if (input.kind === 'open') open(input.detail);
   }
   ipcMain.handle('galama:pet', async (event, { name, input } = {}) => {
@@ -383,7 +511,9 @@ export function createPet({
       }
       if (input.action === 'snapshot') {
         const value = await call({ action: 'snapshot', mini: true });
+        if (web !== event.sender) throw new Error('桌面形象已关闭。');
         prefs = value.settings;
+        schedule();
         return {
           ok: true,
           value: { ...value, petStop: operator?.token, hotkey: registered, stopOnly: !enabled },

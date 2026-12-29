@@ -66,7 +66,8 @@ for (const [layer, result, allowed] of [
   ['ui', browser, ['ui']],
 ]) {
   for (const path of Object.keys(result.metafile.inputs)) {
-    if (layer === 'ui' && path === 'desktop/shared/labels.mjs') continue;
+    if (layer === 'ui' && ['desktop/shared/labels.mjs', 'desktop/shared/pet-steps.mjs'].includes(path))
+      continue;
     assert.ok(
       allowed.some(dir => path.startsWith('desktop/' + dir + '/')),
       layer + ' may not load ' + path,

@@ -1,6 +1,6 @@
 {
   "name": "galama",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
   "description": "Galama, an integrated assistant for ZCode Desktop with experimental Windows 7 support",
@@ -9,6 +9,7 @@
     "build": "python scripts/desktop.py",
     "test": "node --test test/*.test.js",
     "check": "node scripts/check.mjs",
+    "test:animation": "node test/animation.mjs",
     "test:desktop": "node test/zcode.accept.mjs",
     "test:native": "node test/computer-use/native.mjs"
   },

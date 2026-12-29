@@ -3,7 +3,7 @@ import { $, element, svg, span, btn, icon, safely, dateStamp } from './dom.js';
 import { bridge, act } from './bridge.js';
 import { ongoing, needed } from '../shared/labels.mjs';
 import { trackPetShape } from './pet-shape.js';
-import { showArt } from './art.js';
+import { createPlayer } from './pet-player.js';
 import { petStatus, petActivity } from './pet-status.js';
 
 export function createMini(desktop = false) {
@@ -67,11 +67,21 @@ export function createMini(desktop = false) {
     shell.prepend(message);
     shell.insertBefore(bar, $('bottom'));
   }
+  let moving = false,
+    hover = false,
+    canStep = false,
+    motionKey;
+  const player = createPlayer($('avatar'), running => {
+    moving = running;
+    shape?.(true);
+    motion();
+  });
   const shape = desktop
     ? trackPetShape(
         $('avatar'),
         [message, hide, shrink, tools, updates, bar, $('bottom'), $('toast')],
         bridge.mini,
+        player.envelope,
       )
     : null;
   let writing = false,
@@ -89,8 +99,26 @@ export function createMini(desktop = false) {
     if (desktop && expanded) collapse();
     bridge.mini({ kind: 'open', detail: id });
   }
-  if (desktop)
+  function motion() {
+    if (!desktop || !data) return;
+    const ready = moving && canStep && !drag;
+    const key = [moving, ready, hover].join();
+    if (motionKey === key) return;
+    motionKey = key;
+    bridge.mini({ kind: 'motion', moving, ready, hover });
+  }
+  if (desktop) {
+    document.documentElement.addEventListener('pointerenter', () => {
+      hover = true;
+      motion();
+    });
+    document.documentElement.addEventListener('pointerleave', () => {
+      hover = false;
+      motion();
+    });
     bridge.onPet(action => {
+      if (action?.kind === 'walk') return player.walk(action.plan);
+      if (action?.kind === 'gesture') return player.play(action.name);
       if (action === 'resize') shape(true);
       else if (action === 'write') write();
       else if (action === 'decisions') open('decisions');
@@ -100,6 +128,7 @@ export function createMini(desktop = false) {
         toggle(action === 'plans');
       }
     });
+  }
   function write() {
     writing = true;
     expanded = false;
@@ -208,6 +237,7 @@ export function createMini(desktop = false) {
       else if (expanded && (list.length > 5 || data.unread > 5))
         updates.append(btn('查看全部进展', 'right', () => open('activity'), 'miniMore'));
     }
+    portrait(quiet);
     measure();
     shape?.();
   }
@@ -217,7 +247,7 @@ export function createMini(desktop = false) {
     drag = { x: e.screenX, y: e.screenY };
     if (desktop) bridge.mini({ kind: 'drag' });
     profile.setPointerCapture(e.pointerId);
-    if (desktop) root.classList.add('carried');
+    motion();
   };
   profile.onpointermove = e => {
     if (!drag) return;
@@ -225,6 +255,7 @@ export function createMini(desktop = false) {
       dy = e.screenY - drag.y;
     if (!moved && Math.abs(dx) + Math.abs(dy) < 5) return;
     moved = true;
+    player.carry(dx);
     drag = { x: e.screenX, y: e.screenY };
     bridge.mini({ kind: 'move', dx, dy });
   };
@@ -232,66 +263,48 @@ export function createMini(desktop = false) {
     profile.onpointercancel =
     profile.onlostpointercapture =
       event => {
-        root.classList.remove('carried');
-        if (desktop && drag)
+        if (!drag) return;
+        player.carry();
+        if (desktop)
           bridge.mini({
             kind: 'drop',
             moved,
-            coast: event.type === 'pointerup' && !reduce.matches && !expanded && !writing,
+            coast: event.type === 'pointerup' && moving && !reduce.matches && !expanded && !writing,
           });
         shape?.(true);
         drag = undefined;
+        motion();
       };
   profile.onclick = e => {
-    if (!moved || e.detail === 0) open();
+    if (!moved || e.detail === 0) {
+      if (!data?.petStop) player.play('wink');
+      open();
+    }
     moved = false;
   };
   new ResizeObserver(measure).observe(shell);
-  // Idle poses are interruptible. Never displace a decision, a reply or a stop control.
-  const idle = ['pet', 'glm', 'pet', 'study'];
-  let idleIndex = 0,
-    rotation;
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
-  function portrait() {
-    if (!data) return;
+  function portrait(quiet) {
+    const { settings, control, jobs, typing, unread } = data;
     const mood =
-      data.control?.paused || data.jobs.some(needed)
+      control?.paused || control?.review || control?.selecting || jobs.some(needed)
         ? 'wave'
-        : data.control || data.jobs.some(ongoing)
+        : control || jobs.some(j => j.kind !== 'turn' && ongoing(j))
           ? 'focus'
-          : data.typing.length
+          : typing.length
             ? 'study'
-            : data.unread
-              ? 'success'
-              : 'pet';
-    const auto = data.settings.pose === 'auto';
-    const quiet = desktop && data.settings.petQuiet && !data.petStop;
-    const rotate = desktop && auto && mood === 'pet' && !data.petStop && !quiet && !reduce.matches;
-    if (!rotate) {
-      clearTimeout(rotation);
-      rotation = undefined;
-      idleIndex = 0;
-    } else if (!rotation) {
-      rotation = setTimeout(() => {
-        rotation = undefined;
-        if (!writing && !expanded && !drag) idleIndex = (idleIndex + 1) % idle.length;
-        portrait();
-      }, 45000);
-    }
-    const pose = !auto
-      ? data.settings.pose
-      : !desktop
-        ? data.unread
-          ? 'wave'
-          : 'pet'
-        : quiet
-          ? 'pet'
-          : rotate
-            ? idle[idleIndex]
-            : mood;
-    showArt($('avatar'), pose);
+            : status.reaction || (!desktop && unread ? 'wave' : 'pet');
+    const pose = settings.pose === 'auto' ? (quiet ? 'pet' : mood) : settings.pose;
+    const free = mood === 'pet' && !writing && !expanded && !data.petStop && !status.text && !unread;
+    canStep = free && ['pet', 'wave'].includes(pose);
+    player.show(
+      pose,
+      mood,
+      settings.petMotion !== false && !(desktop && settings.petQuiet) && !data.stopOnly,
+      free,
+    );
+    motion();
   }
-  if (desktop) reduce.addEventListener('change', portrait);
   return {
     render(snapshot) {
       data = snapshot;
@@ -299,7 +312,6 @@ export function createMini(desktop = false) {
         scheduled = data.jobs
           .filter(j => !j.tracking && j.state === 'scheduled')
           .sort((a, b) => (a.at || Infinity) - (b.at || Infinity));
-      portrait();
       draw();
     },
     isWriting: () => writing,

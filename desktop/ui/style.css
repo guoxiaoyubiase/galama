@@ -199,6 +199,26 @@ small {
   max-width: calc(100% - 30px);
   transition: top 0.24s;
 }
+.petFigure {
+  display: block;
+  position: relative;
+  flex-shrink: 0;
+  line-height: 0;
+}
+.petFigure.playing img {
+  opacity: 0;
+}
+.petFigure canvas {
+  display: block;
+  pointer-events: none;
+  position: absolute;
+  object-fit: contain;
+  width: 110%;
+  height: 108%;
+  top: -4%;
+  left: -5%;
+  filter: drop-shadow(0 2px 3px #192b5c17);
+}
 #avatar {
   width: 78px;
   height: 78px;
@@ -1787,14 +1807,14 @@ body {
 #identity:hover {
   background: none;
 }
-#identity:hover img {
+#identity:hover .petFigure {
   transform: translateY(-2px);
 }
 #portrait {
+  display: block;
   object-fit: contain;
   width: 64px;
   height: 64px;
-  transition: transform 0.19s;
 }
 #identity strong {
   font-size: 23px;

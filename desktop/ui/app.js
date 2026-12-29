@@ -103,8 +103,7 @@ let state,
   attachment,
   panel = null,
   pick = null,
-  activePose = 0,
-  poseUntil = 0,
+  celebration,
   lastSpace = '',
   queued = false,
   fetching = false,
@@ -850,12 +849,6 @@ function setup() {
     };
     tick();
   });
-  setInterval(() => {
-    if (!document.hidden) {
-      activePose++;
-      profile();
-    }
-  }, 55000);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) profile();
   });
@@ -873,7 +866,7 @@ const { fileCard, jobCard, controls, jobTitle } = createCards({
   closePanel,
 });
 function profile() {
-  updateProfile(state, theme, activePose, poseUntil, myTurns);
+  updateProfile(state, theme, !!celebration, myTurns);
 }
 const ui = {
   useSkill(name) {
@@ -923,7 +916,11 @@ const ui = {
     return refresh();
   },
   celebrate() {
-    poseUntil = Date.now() + 12000;
+    clearTimeout(celebration);
+    celebration = setTimeout(() => {
+      celebration = undefined;
+      profile();
+    }, 12000);
   },
   sid,
   myTurns,

@@ -1,8 +1,17 @@
-# Galama 0.7.0 验收与复测
+# Galama 0.8.0 验收与复测
 
-开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
+开发机为 Windows 11 专业版 x64（NT 10.0.26300）。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
+
+## 0.8.0 验收记录
+
+- 273 项 Node 测试全部通过，另有 4 项文档测试、.NET 3.5 和 4.x 的 Office 解析与文件回读、0.3.0 数据库升级与重启、9 项整包自检。升级保留旧数据，角色动画默认开启，空闲漫步默认关闭。ASAR、18 个二进制文件的目标导入、整包 ZIP 的 CRC 和 SHA-256 已核对。
+- 离线用同一套绘制代码和打包后的原画，给 6 种造型各采样 1,440 帧。混合待机、单眼眨眼、摸头、打盹、欢呼、拖动、落地与全身迈步。检查 75%、100%、135% 三种尺寸的窗口轮廓。8,640 帧中，透明度达到 96/255 的像素没有触碰画布边缘或超出采样裁剪区。这个检查用合成时间，不代表设备的实测帧率。
+- 在桌面 PET 固定每种造型，保持同一个图像来源，检查 620 毫秒内画布像素持续变化。测试包含不点击摸头、右键点播、实际等待空闲漫步、悬停和输入中断、拖放位置、安静模式、模拟系统减少动态效果、透明处点击穿透及软件绘制。主界面、侧栏、应用内迷你界面和桌面 PET 共用角色动画设置。在 100%、125%、150%、175% 四档缩放下，用气泡和右键菜单打开 7 项待核对任务，原草稿保留。显示比例使用 Electron 的缩放参数，未验证实体双屏。
+- 用离线页面模拟只提供原画的宿主，运行正式播放器。连续切换 60 次，每张图只从宿主读取一次，保留同一个画布。隐藏再显示 10 次，隐藏期间和关闭动画后都没有继续绘制。模拟画布上下文丢失和恢复，能先显示静态原画再恢复动画。
+- 最小化主界面后，从桌面 PET 向真实的 `gpt-6-luna` 发送一道加法题和一次性浇花提醒。核对完成动作、引用和草稿同步、倒计时与主界面待办，普通 ZCode 会话没有新增消息。分别在桌面 PET 和临时停止条下验证整屏实况、暂停与紧急停止，停止后没有继续执行。只操作独立测试窗口。
+- 本版仍能看到 ZCode 底包已有的 `zcode:settings-changed` 监听器数量警告，未调高上限或过滤诊断。
 
 ## 0.7.0 验收记录
 
@@ -112,9 +121,11 @@ node test/computer-use/controls.mjs
 node test/computer-use/desktop.mjs --transfer
 node test/computer-use/desktop.mjs --frames
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.7.0-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.8.0-x64').Path
 node test/provider.mjs
-node test/zcode.accept.mjs --wide --shortcut --desktop-pet
+npm.cmd run test:animation
+node test/zcode.accept.mjs --wide --shortcut --desktop-pet --pet-motion --software
+node test/zcode.accept.mjs --wide --shortcut --desktop-pet --pet-motion --pet-auto --scale=1.25
 foreach ($scale in 1, 1.25, 1.5, 1.75) {
   node test/zcode.accept.mjs --wide --shortcut --desktop-pet --pet-decisions "--scale=$scale"
 }
@@ -155,7 +166,7 @@ node test/computer-use/window.mjs --live
 node test/computer-use/window.mjs --live --steer
 node test/computer-use/resume.mjs --live
 node test/computer-use/desktop.mjs --live
-node test/zcode.accept.mjs --live --wide --shortcut --desktop-pet --pet-plans
+node test/zcode.accept.mjs --live --wide --shortcut --desktop-pet --pet-plans --pet-motion --scale=1.5
 node test/zcode.accept.mjs --live --wide --shortcut --screen-stop
 node test/zcode.accept.mjs --live --wide --shortcut --screen-stop --rescue
 node test/zcode.accept.mjs --live --wide --shortcut --screen-route --other-space

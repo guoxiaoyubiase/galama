@@ -98,6 +98,7 @@ const boot = async () => {
     timeout: 30000,
     args: [
       '--force-device-scale-factor=' + testScale,
+      ...(flag('software') ? ['--disable-gpu'] : []),
       '--disable-background-networking',
       '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding',
@@ -975,11 +976,12 @@ async function appearance() {
     await button(frame, id).click();
     await frame.locator('#rail .poses .on').getByText(id, { exact: true }).waitFor();
     await old.evaluate(el => el.decode());
+    await frame.locator('#identity .petFigure.playing canvas').waitFor();
     poseImages.add(await old.evaluate(el => el.currentSrc.slice(-84)));
   }
   assert.equal(poseImages.size, 6);
-  await button(frame, '轮换').click();
-  await frame.locator('#rail .poses .on').getByText('轮换', { exact: true }).waitFor();
+  await button(frame, '自动').click();
+  await frame.locator('#rail .poses .on').getByText('自动', { exact: true }).waitFor();
   await theme.selectOption('dark');
   await frame.locator('html[data-theme=dark]').waitFor();
   await theme.selectOption('system');
@@ -987,7 +989,7 @@ async function appearance() {
     .locator('#rail select')
     .first()
     .evaluate(el => el.blur());
-  console.log('PASS six distinct portraits, rotation and both themes');
+  console.log('PASS six animated portraits, automatic mode and both themes');
 }
 async function verifyHitTest(pet, selectors) {
   const { toolchain } = await import('../desktop/host/native.mjs');
@@ -1074,6 +1076,159 @@ async function choosePetMenu(label, sublabel) {
     [label, sublabel],
   );
 }
+// Observe the actual packaged actor rather than a class name or a CSS
+// transform. Only the PET's own canvas is sampled, never any desktop pixels.
+async function verifyMotion(pet, state) {
+  const figure = pet.locator('#profile .petFigure.playing');
+  const wake = () => figure.waitFor();
+  const rest = () => figure.waitFor({ state: 'hidden' });
+  const values = [];
+  for (const [key, label] of Object.entries({
+    wave: '招手',
+    glm: '日常',
+    focus: '专注',
+    study: '阅读',
+    success: '开心',
+    pet: '托腮',
+  })) {
+    await choosePetMenu('形象', label);
+    await pet.locator('.playing #avatar[data-art=' + key + ']').waitFor();
+    const record = await figure.evaluate(async f => {
+      const img = f.querySelector('img'),
+        canvas = f.querySelector('canvas');
+      const source = img.currentSrc,
+        ctx = canvas.getContext('2d');
+      const { width, height } = canvas;
+      const snap = () => ctx.getImageData(0, 0, width, height).data;
+      const start = performance.now();
+      let previous = snap(),
+        distinct = 0,
+        peak = 0;
+      do {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const data = snap();
+        let moved = 0;
+        for (let i = 3; i < data.length; i += 64)
+          if (Math.abs(data[i] - previous[i]) + Math.abs(data[i - 2] - previous[i - 2]) > 14) moved++;
+        if (moved > 40) distinct++;
+        previous = data;
+        peak = Math.max(peak, moved);
+      } while (performance.now() - start < 620);
+      return {
+        distinct,
+        peak,
+        stable: source === img.currentSrc && !canvas.hidden && getComputedStyle(img).opacity === '0',
+      };
+    });
+    assert.ok(record.stable && record.distinct >= 5 && record.peak > 65, JSON.stringify({ key, record }));
+    values.push([key, record.distinct]);
+  }
+  console.log('PASS new frames within 620ms per fixed costume, same source', JSON.stringify(values));
+  // Two local strokes above the eyes should draw the little pink heart,
+  // without clicking through to the main conversation or starting a drag.
+  const petting = await figure.evaluate(async f => {
+    const c = f.querySelector('canvas'),
+      ctx = c.getContext('2d');
+    const pixels = () => {
+      const a = ctx.getImageData(46, 80, 47, 89).data;
+      let n = 0;
+      for (let i = 0; i < a.length; i += 4)
+        if (a[i] > 238 && a[i + 1] < 163 && a[i + 2] > 147 && a[i + 3] > 190) n++;
+      return n;
+    };
+    const bounds = f.getBoundingClientRect(),
+      base = pixels();
+    for (const x of [0.25, 0.74, 0.25])
+      f.dispatchEvent(
+        new PointerEvent('pointermove', {
+          clientX: bounds.left + bounds.width * x,
+          clientY: bounds.top + 0.27 * bounds.height,
+        }),
+      );
+    const since = performance.now();
+    while (performance.now() - since < 1350) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      if (pixels() > base + 90) return true;
+    }
+    return false;
+  });
+  assert.ok(petting, 'a reversible two-stroke gesture should be visible on the PET itself');
+  console.log('PASS two strokes on head without a click');
+  assert.equal(await choosePetMenu('角色动画'), true);
+  await rest();
+  assert.equal(await pet.locator('#avatar').evaluate(i => getComputedStyle(i).opacity), '1');
+  assert.equal(await choosePetMenu('角色动画'), false);
+  await wake();
+  await pet.emulateMedia({ reducedMotion: 'reduce' });
+  await rest();
+  await pet.emulateMedia({ reducedMotion: 'no-preference' });
+  await wake();
+  assert.equal(await choosePetMenu('安静模式'), false);
+  await rest();
+  assert.equal(await choosePetMenu('安静模式'), true);
+  await wake();
+  await sleep(150);
+  for (const name of ['摸摸头', '眨眨眼', '欢呼', '打个盹']) {
+    await choosePetMenu('动作', name);
+    await sleep(420);
+    await shoot('pet-' + name, pet);
+  }
+  assert.equal(await choosePetMenu('空闲漫步'), false);
+  await sleep(230);
+  assert.equal(await choosePetMenu('空闲漫步'), true);
+  await sleep(230);
+  const before = (await state()).bounds;
+  if (flag('pet-auto')) {
+    assert.equal(await choosePetMenu('空闲漫步'), false);
+    await pet.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent('pointerleave')));
+    const limit = Date.now() + 70000;
+    while (Date.now() < limit && Math.abs((await state()).bounds.x - before.x) < 4) await sleep(200);
+    assert.ok(Math.abs((await state()).bounds.x - before.x) >= 4);
+    await pet.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent('pointerenter')));
+    await sleep(150);
+    const stopped = (await state()).bounds;
+    await sleep(1200);
+    assert.deepEqual((await state()).bounds, stopped);
+    assert.equal(await choosePetMenu('空闲漫步'), true);
+    await choosePetMenu('回到主屏');
+    await sleep(350);
+    console.log('PASS real idle walk, hover freeze and manual anchor');
+  }
+  await choosePetMenu('动作', '走两步');
+  const trail = [];
+  for (let i = 0; i < 26; i++) {
+    await sleep(106);
+    const point = (await state()).bounds;
+    assert.ok(Math.abs(point.width - before.width) <= 1 && Math.abs(point.height - before.height) <= 1);
+    assert.ok(Math.abs(point.y - before.y) <= 1);
+    trail.push(point.x);
+    if (i === 6) await shoot('pet-step', pet);
+  }
+  const distance = trail.at(-1) - before.x;
+  console.log('PET steps', before.x, trail.join(','));
+  assert.ok(Math.abs(distance) >= 32 && Math.abs(distance) < 43 && new Set(trail).size > 10);
+  await verifyHitTest(pet, ['#avatar', '#miniTools button:first-child', '#miniTools button:last-child']);
+  await choosePetMenu('动作', '走两步');
+  await sleep(480);
+  await choosePetMenu('写消息');
+  await pet.locator('#text').waitFor();
+  await sleep(150);
+  const pause = (await state()).bounds;
+  await sleep(560);
+  assert.deepEqual((await state()).bounds, pause);
+  await button(pet, '收起输入栏').click();
+  await choosePetMenu('形象', '自动');
+  await pet.locator('html:not(.writing) .petFigure.playing').waitFor();
+  for (let i = 0; i < 25; i++) {
+    if (Math.abs((await state()).bounds.height - before.height) <= 1) break;
+    await sleep(80);
+  }
+  assert.ok(Math.abs((await state()).bounds.height - before.height) <= 1);
+  console.log(
+    'PASS actor controls, system reduced motion, roaming, interruption and stationary tools at scale',
+    testScale,
+  );
+}
 async function desktopPet() {
   const state = () =>
     app.evaluate(({ BaseWindow, BrowserWindow, webContents }) => {
@@ -1115,6 +1270,7 @@ async function desktopPet() {
   await shoot('desktop-pet', pet);
   const compact = ['#avatar', '#miniTools button:first-child', '#miniTools button:last-child'];
   await verifyHitTest(pet, compact);
+  if (flag('pet-motion')) await verifyMotion(pet, state);
   const standard = (await state()).bounds;
   for (const [label, factor] of [
     ['大', 1.35],
@@ -1135,7 +1291,7 @@ async function desktopPet() {
   await choosePetMenu('形象', '阅读');
   await pet.locator('#avatar[data-pose=study]').evaluate(el => el.decode());
   await verifyHitTest(pet, compact);
-  await choosePetMenu('形象', '轮换');
+  await choosePetMenu('形象', '自动');
   await pet.locator('#avatar[data-pose=' + (flag('pet-decisions') ? 'wave' : 'pet') + ']').waitFor();
   assert.equal(await choosePetMenu('安静模式'), false);
   await pet.locator('html.quietPet').waitFor();
@@ -1227,6 +1383,10 @@ async function desktopPet() {
   if (live) {
     await box.press('Enter');
     await pet.locator('.miniBadge').waitFor({ timeout: 65000 });
+    if (flag('pet-motion')) {
+      await pet.locator('.playing #avatar[data-art=success]').waitFor({ timeout: 6500 });
+      console.log('PASS live reply reaches the success animation while ZCode is minimized');
+    }
     await pet.locator('#miniTools button').last().click();
     await pet
       .locator('.miniItem')
@@ -1234,6 +1394,11 @@ async function desktopPet() {
       .first()
       .waitFor({ timeout: 12000 });
     assert.ok((await state()).minimized);
+    await pet.waitForFunction(
+      () =>
+        innerWidth >= 400 &&
+        document.querySelector('.miniItem')?.getBoundingClientRect().bottom <= innerHeight,
+    );
     await shoot('desktop-result', pet);
   }
   await pet.locator('#profile').click();
@@ -1309,6 +1474,7 @@ async function pet() {
   await sleep(500);
   assert.equal(await mini.locator('#miniTools button').count(), 2);
   assert.equal(await mini.getByText(/麦克风|语音/).count(), 0);
+  await mini.locator('.petFigure.playing canvas').waitFor();
   const avatar = mini.locator('#avatar');
   const box = await avatar.boundingBox();
   const before = await page.locator('[data-galama-mini]').boundingBox();
@@ -1662,6 +1828,8 @@ async function screenStop() {
     assert.ok(pet);
     await button(pet, '停止操作').waitFor();
     assert.equal(await pet.locator('html').evaluate(el => el.classList.contains('rescue')), flag('rescue'));
+    if (flag('rescue')) assert.equal(await pet.locator('.petFigure.playing').count(), 0);
+    else await pet.locator('.petFigure.playing canvas').waitFor();
     assert.ok(await screen.isHidden());
     await button(bar, '允许此窗口和整屏实况').click();
     await button(pet, '接管').waitFor();

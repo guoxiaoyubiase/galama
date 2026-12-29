@@ -77,7 +77,7 @@ test('desktop position survives DPI, rotation, work-area changes, temporary disc
     0,
   );
 });
-function setup() {
+function setup(prefs = {}) {
   const events = [],
     hotkeys = new Map(),
     windows = [],
@@ -181,7 +181,7 @@ function setup() {
     stop: async id => stops.push(id),
     call: async input => {
       calls.push(input);
-      return { settings: { pose: 'auto', petScale: 100 } };
+      return { settings: { pose: 'auto', petScale: 100, petMotion: true, ...prefs } };
     },
   });
   const invoke = (input, name = 'mini', w = web) =>
@@ -354,8 +354,11 @@ test('one PET bubble prioritizes control, decisions, ten-second completion notic
   assert.ok(status().agenda);
   data.jobs.push({ id: 'j', state: 'done' });
   data.notices.push({ when: now, job: 'j', body: '个人回复' });
-  assert.deepEqual(status(1000), { text: '有任务完成了', delay: 9000 });
+  assert.deepEqual(status(1000), { text: '有任务完成了', reaction: 'success', delay: 9000 });
+  data.jobs.at(-1).state = 'failed';
+  assert.equal(status(1000).reaction, 'wave');
   assert.ok(status(10000).agenda);
+  assert.equal(status(10000).reaction, undefined);
   data.jobs.push({ state: 'waiting' });
   assert.deepEqual(status(), { text: '1 项等你处理', decisions: true });
   data.settings.petQuiet = true;
@@ -390,4 +393,73 @@ test('the PET puts an older decision before five newer jobs and keeps the source
   assert.deepEqual(rows[1], { id: undefined, space: 'A', n: 72, title: '最新回复', sub: '在这里' });
   assert.equal(rows[2].id, 'task-0');
   assert.equal(jobs[0].id, 'task-0');
+});
+
+test('desktop walks are opt-in, bounded by host policy and interrupted without saving a position', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { pet, invoke, events, saves, menu } = setup({ petRoam: true });
+  try {
+    const data = { desktopPet: true };
+    pet.set(data);
+    await invoke({ action: 'snapshot' }, 'action');
+    const ready = (v = {}) => invoke({ kind: 'motion', moving: true, ready: true, hover: false, ...v });
+    const plans = () =>
+      events.filter(([, event, step]) => event === 'pet' && step.kind === 'walk').map(([, , v]) => v.plan);
+    t.mock.timers.tick(61000);
+    assert.deepEqual(plans(), []);
+    await ready({ hover: true });
+    t.mock.timers.tick(61000);
+    assert.deepEqual(plans(), []);
+    await ready();
+    t.mock.timers.tick(61000);
+    assert.ok(plans()[0].direction === -1);
+    await ready({ hover: true });
+    assert.equal(plans().length, 2);
+    assert.equal(plans()[1], undefined);
+    await ready();
+    t.mock.timers.tick(61000);
+    assert.ok(plans().at(-1));
+    pet.set({ ...data, busy: true });
+    assert.equal(plans().at(-1), undefined);
+    for (const block of [{ busy: true }, { unread: true }, { operator: { token: 't', desktop: true } }]) {
+      pet.set({ ...data, ...block });
+      await ready();
+      const actions = menu().find(i => i.label === '动作');
+      const walk = actions.submenu.find(i => i.label === '走两步');
+      assert.ok(!walk.enabled);
+      walk.click();
+      t.mock.timers.tick(61000);
+      assert.equal(plans().length, 4);
+    }
+    pet.set(data);
+    await ready({ ready: false });
+    t.mock.timers.tick(61000);
+    assert.equal(plans().length, 4);
+    await ready();
+    t.mock.timers.tick(61000);
+    assert.ok(plans().at(-1));
+    pet.set({});
+    t.mock.timers.tick(61000);
+    assert.equal(plans().length, 6);
+    assert.equal(saves.length, 0);
+  } finally {
+    pet.close();
+  }
+});
+
+test('passive actors and fixed busts cannot be made to wander via a renderer event', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  for (const overrides of [{ petRoam: false }, { petQuiet: true }, { petMotion: false }, { pose: 'study' }]) {
+    const { pet, events, invoke } = setup({ petRoam: true, ...overrides });
+    pet.set({ desktopPet: true });
+    await invoke({ action: 'snapshot' }, 'action');
+    await invoke({ kind: 'motion', moving: true, ready: true, hover: false });
+    await invoke({ kind: 'walk', plan: { count: 10000 } });
+    t.mock.timers.tick(70000);
+    assert.equal(
+      events.some(([, , v]) => v?.kind === 'walk' && v.plan),
+      false,
+    );
+    pet.close();
+  }
 });

@@ -255,10 +255,10 @@ export class Assistant {
     if (mini) {
       // Neither PET needs project paths, summaries, approvals, memory,
       // full model preferences or the history behind each event.
-      const { theme, pose, petScale, petQuiet, petInertia, pause, proactive } = settings;
+      const { theme, pose, petScale, petQuiet, petInertia, petMotion, petRoam, pause, proactive } = settings;
       return {
         space: { id: space.id, title: space.title },
-        settings: { theme, pose, petScale, petQuiet, petInertia, pause, proactive },
+        settings: { theme, pose, petScale, petQuiet, petInertia, petMotion, petRoam, pause, proactive },
         control,
         typing,
         notices,

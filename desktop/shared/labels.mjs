@@ -8,7 +8,7 @@ export const modelProfiles = Object.freeze({
 });
 export const petScales = Object.freeze({ 75: '小', 100: '标准', 135: '大' });
 export const poses = Object.freeze({
-  auto: '轮换',
+  auto: '自动',
   pet: '托腮',
   wave: '招手',
   glm: '日常',
