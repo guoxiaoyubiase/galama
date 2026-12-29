@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { petStatus } from '../desktop/ui/pet-status.js';
+import { petStatus, petActivity } from '../desktop/ui/pet-status.js';
 import { createPet } from '../desktop/main/pet.mjs';
 import { petBounds, petGlide, rememberPosition, restorePosition } from '../desktop/main/pet-geometry.mjs';
 
@@ -121,9 +121,6 @@ function setup() {
     setBounds(b) {
       this.bounds = b;
     }
-    setPosition(x, y) {
-      Object.assign(this.bounds, { x, y });
-    }
     getBounds() {
       return this.bounds;
     }
@@ -155,7 +152,12 @@ function setup() {
         setWindowOpenHandler() {},
       });
     }
-    setBounds() {}
+    setBounds(value) {
+      this.bounds = value;
+    }
+    getBounds() {
+      return this.bounds;
+    }
     setBackgroundColor() {}
   }
   const pet = createPet({
@@ -234,6 +236,34 @@ test('a drag uses global DIPs, persists on drop, stays on the correct edge and r
   pet.close();
   assert.equal(screen.listenerCount('display-removed'), 0);
 });
+test('PET masks follow the render view at fractional DPI, without accepting a stale or out-of-bounds shape', async () => {
+  const { pet, windows, invoke } = setup();
+  pet.set({ desktopPet: true });
+  const w = windows[0],
+    shapes = [];
+  w.getContentBounds = () => ({ width: 236, height: 316 });
+  w.setShape = regions => shapes.push(regions);
+  await invoke({ kind: 'size', width: 236, height: 315 });
+  const mask = {
+    kind: 'shape',
+    width: 236,
+    height: 315,
+    regions: [{ x: 50, y: 245, width: 130, height: 60 }],
+  };
+  assert.ok((await invoke(mask)).ok);
+  assert.deepEqual(shapes, [mask.regions]);
+  await invoke({ ...mask, height: 316 });
+  await invoke({ ...mask, width: 235, height: 314 });
+  assert.equal(shapes.length, 3);
+  await invoke({ ...mask, height: 317 });
+  await invoke({ ...mask, width: '236' });
+  assert.equal((await invoke({ ...mask, regions: [{ x: 0, y: 310, width: 30, height: 6 }] })).ok, false);
+  await invoke({ kind: 'size', width: 188, height: 264 });
+  await invoke(mask);
+  assert.equal(shapes.length, 3);
+  pet.close();
+});
+
 test('context menu uses the existing preferences, while a PET document cannot approve, capture, set model or cross IPC boundaries', async () => {
   const { pet, calls, web, invoke, menu, events } = setup();
   pet.set({ desktopPet: true });
@@ -250,6 +280,8 @@ test('context menu uses the existing preferences, while a PET document cannot ap
   assert.equal(calls.at(-1).values.petScale, 135);
   list.find(item => item.label === '写消息').click();
   assert.deepEqual(events.at(-1), ['galama:pet:event', 'pet', 'write']);
+  list.find(item => item.label === '待处理').click();
+  assert.deepEqual(events.at(-1), ['galama:pet:event', 'pet', 'decisions']);
   for (const input of [
     { action: 'approve' },
     { action: 'reference', message: 3 },
@@ -325,7 +357,7 @@ test('one PET bubble prioritizes control, decisions, ten-second completion notic
   assert.deepEqual(status(1000), { text: '有任务完成了', delay: 9000 });
   assert.ok(status(10000).agenda);
   data.jobs.push({ state: 'waiting' });
-  assert.equal(status().text, '1 项等你处理');
+  assert.deepEqual(status(), { text: '1 项等你处理', decisions: true });
   data.settings.petQuiet = true;
   assert.deepEqual(status(), {});
   data.control = { space: 'B', count: 2, selecting: true, review: true };
@@ -337,4 +369,25 @@ test('one PET bubble prioritizes control, decisions, ten-second completion notic
   data.settings.pause = true;
   data.jobs.pop();
   assert.equal(status(90000).text, '1 项任务进行中');
+});
+
+test('the PET puts an older decision before five newer jobs and keeps the source conversation and latest reply', () => {
+  const jobs = Array.from({ length: 6 }, (_, i) => ({
+    id: 'task-' + i,
+    space: 'A',
+    kind: 'session',
+    state: 'running',
+    title: '正在工作',
+  }));
+  jobs.push({ id: 'ask', space: 'B', kind: 'session', state: 'attention', title: '待批准', note: '请核对' });
+  const notices = [
+    { job: 'ask', space: 'B', title: '不重复列出' },
+    { space: 'A', n: 72, title: '最新回复', body: '在这里' },
+  ];
+  const rows = petActivity({ jobs, notices });
+  assert.equal(rows.length, 8);
+  assert.deepEqual(rows[0], { id: 'ask', space: 'B', title: '待批准', sub: '请核对' });
+  assert.deepEqual(rows[1], { id: undefined, space: 'A', n: 72, title: '最新回复', sub: '在这里' });
+  assert.equal(rows[2].id, 'task-0');
+  assert.equal(jobs[0].id, 'task-0');
 });

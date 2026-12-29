@@ -45,6 +45,11 @@ export function createPet({
     win.setBounds(bounds);
     win.contentView.children[0].setBounds({ x: 0, y: 0, width: bounds.width, height: bounds.height });
   }
+  function currentBounds() {
+    const { x, y } = win.getBounds();
+    const { width, height } = win.contentView.children[0].getBounds();
+    return { x, y, width, height };
+  }
   function settle() {
     clearInterval(glide);
     glide = undefined;
@@ -70,13 +75,16 @@ export function createPet({
       position(true, pointer);
       return settle();
     }
-    const tick = petGlide(win.getBounds(), screen.getDisplayNearestPoint(pointer).workArea, vx, vy);
+    const bounds = currentBounds();
+    const tick = petGlide(bounds, screen.getDisplayNearestPoint(pointer).workArea, vx, vy);
     glide = setInterval(() => {
       if (!present()) return settle();
       const now = performance.now();
       const { x, y, done } = tick(now - previous);
       previous = now;
-      win.setPosition(x, y);
+      // setPosition reuses the rounded outer size. At 125% that can
+      // grow the window by a pixel on every frame of an inertial move.
+      win.setBounds({ ...bounds, x, y });
       if (done) settle();
     }, 16);
   }
@@ -100,7 +108,7 @@ export function createPet({
     send('pet', 'resize');
   }
   function rememberBounds() {
-    const bounds = win.getBounds();
+    const bounds = currentBounds();
     anchor = { x: bounds.x + Math.round(bounds.width / 2), y: bounds.y + bounds.height };
   }
   function contextMenu(owner, event, details) {
@@ -147,6 +155,7 @@ export function createPet({
       items.push(
         { label: '写消息', click: () => showPanel('write') },
         { label: '查看进展', click: () => showPanel('activity') },
+        { label: '待处理', click: () => showPanel('decisions') },
         { label: '待办与跟进', click: () => showPanel('plans') },
         { type: 'separator' },
         { label: '形象', submenu: choices(poses, 'pose') },
@@ -289,9 +298,18 @@ export function createPet({
       size = { width: input.width, height: input.height };
       position();
     } else if (input.kind === 'shape' && win.setShape && !drag) {
-      const { width, height } = win.getContentBounds();
-      const { regions } = input;
-      if (input.width !== width || input.height !== height) return;
+      // Windows rounds physical edges outwards, Chromium rounds its CSS
+      // viewport separately. A one-DIP difference at 125/150/175% is valid.
+      // Reject stale layouts and validate every band against its source.
+      const view = win.contentView.children[0].getBounds();
+      const { width, height, regions } = input;
+      if (
+        !Number.isSafeInteger(width) ||
+        !Number.isSafeInteger(height) ||
+        Math.abs(width - view.width) > 1 ||
+        Math.abs(height - view.height) > 1
+      )
+        return;
       ensure(
         Array.isArray(regions) &&
           regions.length > 0 &&
@@ -316,7 +334,7 @@ export function createPet({
     } else if (input.kind === 'drag') {
       if (glide) settle();
       const pointer = screen.getCursorScreenPoint(),
-        b = win.getBounds();
+        b = currentBounds();
       drag = {
         dx: b.x + Math.round(b.width / 2) - pointer.x,
         dy: b.y + b.height - pointer.y,

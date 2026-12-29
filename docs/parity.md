@@ -33,7 +33,7 @@
 
 0.7.0 扩大了第 16、17 组的可执行范围。桌宠作为统一的操作和通知入口，沿用原分组，不额外加分。跨窗口和跨对话有新增实测，两个组仍保留“部分”。上游公开仓库中的 [Computer Use 入口](https://github.com/MiniMax-AI/minimax-code/blob/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/computer-use/index.ts) 未提供其 Windows 后台桌面的完整实现。Galama 使用已批准的本机窗口，与 [MiniMax 的桌面产品说明](https://code.minimax.cn/docs/code/desktop/computer-use)仍有差距。
 
-### 同一请求### 同一请求在三个入口的处理方式
+### 同一请求在三个入口的处理方式
 
 - 在主对话、右侧「活动」和输入框上方的「待处理」看到同一个项目、当前操作、参数和选项。任一入口处理成功后，其他入口也刷新。未处理就收起会保留草稿。
 - 由 ZCode 左侧启动的任务，可从「活动 → ZCode 任务」选中原任务并点「跟进并处理」。已经跟进同一回合时会打开现有卡片。一次许可不适用于后续步骤，重复点击不再次执行。

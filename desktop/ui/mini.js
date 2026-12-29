@@ -1,10 +1,10 @@
 // PET is another presentation of the same composer, inside ZCode or floating above the desktop.
 import { $, element, svg, span, btn, icon, safely, dateStamp } from './dom.js';
 import { bridge, act } from './bridge.js';
-import { ongoing, needed, stateLabel } from '../shared/labels.mjs';
+import { ongoing, needed } from '../shared/labels.mjs';
 import { trackPetShape } from './pet-shape.js';
 import { showArt } from './art.js';
-import { petStatus } from './pet-status.js';
+import { petStatus, petActivity } from './pet-status.js';
 
 export function createMini(desktop = false) {
   const root = document.documentElement;
@@ -40,6 +40,7 @@ export function createMini(desktop = false) {
         if (c && c.space !== data.space.id) await act('switch', { id: c.space });
         return open(c?.selecting ? undefined : c?.id || 'activity');
       }
+      if (status.decisions) return open('decisions');
       return toggle(!!status.agenda);
     },
     'petMessage',
@@ -85,12 +86,14 @@ export function createMini(desktop = false) {
     moved = false,
     geometry = '';
   function open(id) {
+    if (desktop && expanded) collapse();
     bridge.mini({ kind: 'open', detail: id });
   }
   if (desktop)
     bridge.onPet(action => {
       if (action === 'resize') shape(true);
       else if (action === 'write') write();
+      else if (action === 'decisions') open('decisions');
       else if (action === 'activity' || action === 'plans') {
         writing = false;
         expanded = false;
@@ -125,22 +128,7 @@ export function createMini(desktop = false) {
         title: j.title,
         sub: [j.at ? dateStamp(j.at) : '跟进中', j.period || j.note].filter(Boolean).join(' · '),
       }));
-    const jobs = data.jobs.filter(j => j.kind !== 'turn' && (ongoing(j) || needed(j)));
-    const active = jobs.map(j => ({
-      id: j.id,
-      space: j.space,
-      title: j.title,
-      sub: j.note || stateLabel(j),
-    }));
-    const unread = data.notices
-      .filter(n => !jobs.some(j => j.id === n.job))
-      .map(n => {
-        const j = data.jobs.find(job => job.id === n.job && job.kind !== 'turn');
-        return { id: j?.id, space: n.space, n: n.n, title: n.matter || j?.title || n.title, sub: n.body };
-      });
-    // Keep the latest reply reachable even with five or more ongoing jobs.
-    if (!unread.length) return active;
-    return [unread[0], ...active, ...unread.slice(1)];
+    return petActivity(data);
   }
   function measure() {
     const width =
@@ -198,8 +186,9 @@ export function createMini(desktop = false) {
     tools.hidden = writing || !!data.stopOnly;
     shrink.hidden = !writing;
     updates.hidden = !expanded;
+    const moreDecisions = expanded && !agenda && data.jobs.filter(needed).length > 5;
     const rows = expanded
-      ? JSON.stringify([agenda, list.slice(0, 5), list.length > 5 || data.unread > 5])
+      ? JSON.stringify([agenda, list.slice(0, 5), moreDecisions, list.length > 5 || data.unread > 5])
       : '';
     if (rows !== rowsKey) {
       rowsKey = rows;
@@ -213,7 +202,9 @@ export function createMini(desktop = false) {
           });
           updates.append(item);
         }
-      if (expanded && agenda) updates.append(btn('管理提醒与跟进', 'right', () => open('plans'), 'miniMore'));
+      if (moreDecisions) updates.append(btn('查看全部待处理', 'right', () => open('decisions'), 'miniMore'));
+      else if (expanded && agenda)
+        updates.append(btn('管理提醒与跟进', 'right', () => open('plans'), 'miniMore'));
       else if (expanded && (list.length > 5 || data.unread > 5))
         updates.append(btn('查看全部进展', 'right', () => open('activity'), 'miniMore'));
     }

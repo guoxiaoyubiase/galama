@@ -22,6 +22,8 @@ const home = join(profile, 'ZCode-Win7'),
   zprofile = join(home, 'profile');
 await mkdir(zprofile, { recursive: true });
 const flag = key => process.argv.includes('--' + key);
+const testScale = Number(process.argv.find(s => s.startsWith('--scale='))?.slice(8) || '1');
+assert.ok([1, 1.25, 1.5, 1.75].includes(testScale));
 assert(!(flag('history') && flag('onboarding')), 'First use and seeded history need separate profiles.');
 assert(!flag('pdf') || (flag('office') && flag('live')), 'Use --live --office --pdf for document previews.');
 const live = flag('live'),
@@ -95,7 +97,7 @@ const boot = async () => {
     chromiumSandbox: true,
     timeout: 30000,
     args: [
-      '--force-device-scale-factor=1',
+      '--force-device-scale-factor=' + testScale,
       '--disable-background-networking',
       '--disable-background-timer-throttling',
       '--disable-renderer-backgrounding',
@@ -1024,6 +1026,21 @@ async function verifyHitTest(pet, selectors) {
   const { stdout } = await run(path, [...info, ...points].map(String), opts);
   const [kind, width, height, transparent, ...hits] = stdout.trim().split(' ').map(Number);
   console.log('Window mask', kind, width, height, 'clear corner', !transparent, 'hits', hits);
+  if (kind < 2 || transparent || hits.includes(0)) {
+    const bounds = await app.evaluate(({ BaseWindow }) => {
+      const w = BaseWindow.getAllWindows().find(w =>
+        w.contentView.children.some(c => c.webContents?.getURL().endsWith('#desktop-pet')),
+      );
+      return [w.getContentBounds(), w.contentView.children[0].getBounds()];
+    });
+    const css = await pet.evaluate(() => [
+      innerWidth,
+      innerHeight,
+      devicePixelRatio,
+      document.querySelector('#miniTools').getBoundingClientRect().toJSON(),
+    ]);
+    console.log('PET host and viewport', JSON.stringify({ bounds, css }));
+  }
   assert.ok(kind >= 2);
   assert.equal(transparent, 0);
   assert.ok(
@@ -1119,11 +1136,37 @@ async function desktopPet() {
   await pet.locator('#avatar[data-pose=study]').evaluate(el => el.decode());
   await verifyHitTest(pet, compact);
   await choosePetMenu('形象', '轮换');
-  await pet.locator('#avatar[data-pose=pet]').waitFor();
+  await pet.locator('#avatar[data-pose=' + (flag('pet-decisions') ? 'wave' : 'pet') + ']').waitFor();
   assert.equal(await choosePetMenu('安静模式'), false);
   await pet.locator('html.quietPet').waitFor();
   assert.equal(await choosePetMenu('安静模式'), true);
   await pet.locator('html:not(.quietPet)').waitFor();
+  if (flag('pet-decisions')) {
+    const bubble = pet.locator('.petMessage');
+    await bubble.filter({ hasText: '7 项等你处理' }).waitFor();
+    await choosePetMenu('大小', '大');
+    await choosePetMenu('查看进展');
+    await button(pet, '查看全部待处理').waitFor();
+    assert.equal(await pet.locator('.miniItem').count(), 5);
+    await verifyHitTest(pet, ['#avatar', '.miniItem:first-child', '.petMessage']);
+    await shoot('pet-decision-list', pet);
+    await bubble.click();
+    const sheet = frame.locator('#sheet[open]');
+    await sheet.getByText('等你批准', { exact: true }).waitFor();
+    assert.equal(await sheet.locator('.card').count(), 7);
+    await pet.locator('#miniUpdates').waitFor({ state: 'hidden' });
+    await button(sheet, '关闭').first().click();
+    assert.equal(await frame.locator('#text').inputValue(), draft);
+    await choosePetMenu('待处理');
+    await sheet.getByText('等你批准', { exact: true }).waitFor();
+    await button(sheet, '关闭').first().click();
+    await choosePetMenu('大小', '标准');
+    await sleep(400);
+    console.log(
+      'PASS PET decision bubble and menu reopen all seven pending approvals before the reminder, no draft loss at scale',
+      testScale,
+    );
+  }
   await choosePetMenu('回到主屏');
   assert.equal(await choosePetMenu('拖动惯性'), false);
   await sleep(350);
@@ -1156,7 +1199,9 @@ async function desktopPet() {
   }
   const afterDrag = (await state()).bounds;
   assert.ok(afterDrag.x < beforeDrag.x - 95, JSON.stringify({ beforeDrag, afterDrag }));
-  assert.ok(Math.abs(afterDrag.y - beforeDrag.y) <= 1);
+  assert.ok(Math.abs(afterDrag.y - beforeDrag.y) <= 1, JSON.stringify({ beforeDrag, afterDrag }));
+  for (const k of ['width', 'height'])
+    assert.ok(Math.abs(afterDrag[k] - beforeDrag[k]) <= 1, JSON.stringify({ beforeDrag, afterDrag }));
   await verifyHitTest(pet, compact);
   assert.equal(await choosePetMenu('拖动惯性'), true);
   await choosePetMenu('回到主屏');
@@ -2240,6 +2285,24 @@ try {
     }
   }
   if (flag('history')) await seedHistory();
+  if (flag('pet-decisions')) {
+    assert.ok(flag('desktop-pet') && !live);
+    const { Store } = await import('../desktop/host/store.mjs');
+    const db = new Store(join(profile, 'Galama', 'data'));
+    try {
+      const space = db.pref('current');
+      db.say(space, 'user', '本机测试，等待确认');
+      for (let i = 1; i <= 7; i++)
+        db.create(space, 'document', '核对材料 ' + i, 'waiting', {
+          format: 'note',
+          content: '测试材料 ' + i,
+          needsApproval: true,
+        });
+      db.create(space, 'reminder', '给山茶浇水', 'scheduled', { at: Date.now() + 600000 });
+    } finally {
+      db.close();
+    }
+  }
   if (flag('recover-draft')) {
     assert(live && flag('multi'));
     delete env.OPENAI_API_KEY;

@@ -1,6 +1,6 @@
 // Only one desktop bubble at a time. Metadata only: no titles, field
 // values, chat content or target names appear above other applications.
-import { needed, ongoing } from '../shared/labels.mjs';
+import { needed, ongoing, stateLabel } from '../shared/labels.mjs';
 export function petStatus(data, scheduled, now = Date.now()) {
   const c = data.control;
   if (c?.review) return { text: '等待核对原文' };
@@ -17,7 +17,7 @@ export function petStatus(data, scheduled, now = Date.now()) {
   if (data.petStop) return { text: '正在切换操作' };
   if (data.settings.petQuiet) return {};
   const waiting = data.jobs.filter(needed).length;
-  if (waiting) return { text: waiting + ' 项等你处理' };
+  if (waiting) return { text: waiting + ' 项等你处理', decisions: true };
   const recent = data.notices[0];
   const fresh = recent && now - recent.when;
   if (fresh >= 0 && fresh < 10000) {
@@ -48,4 +48,34 @@ export function petStatus(data, scheduled, now = Date.now()) {
     text: running ? running + ' 项任务进行中' : data.typing.length ? '正在处理…' : '',
     delay: at ? Math.min(until - 15 * 60000, 3600000) : undefined,
   };
+}
+
+// The compact list shows five rows. Surface decisions before progress,
+// and keep the newest unread reply reachable during a long-running job.
+export function petActivity({ jobs, notices }) {
+  const pending = [],
+    running = [],
+    active = new Set();
+  const known = new Map(jobs.map(j => [j.id, j]));
+  for (const job of jobs) {
+    const decision = needed(job);
+    if (!decision && (job.kind === 'turn' || !ongoing(job))) continue;
+    active.add(job.id);
+    const target = decision ? pending : running;
+    target.push({ id: job.id, space: job.space, title: job.title, sub: job.note || stateLabel(job) });
+  }
+  const unread = [];
+  for (const n of notices) {
+    if (active.has(n.job)) continue;
+    const job = known.get(n.job);
+    const task = job?.kind === 'turn' ? undefined : job;
+    unread.push({
+      id: task?.id,
+      space: n.space,
+      n: n.n,
+      title: n.matter || task?.title || n.title,
+      sub: n.body,
+    });
+  }
+  return unread.length ? [...pending, unread[0], ...running, ...unread.slice(1)] : [...pending, ...running];
 }

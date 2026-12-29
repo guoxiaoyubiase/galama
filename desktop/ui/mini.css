@@ -213,6 +213,16 @@ html.mini,
 
 .desktopPet #shell {
   gap: 6px;
+  /* The native window caps its height at 560 DIP, including a 10 DIP gutter.
+     At maximum scale only the task list should scroll, never the stop bar. */
+  max-height: 550px;
+}
+.desktopPet #miniTools,
+.desktopPet .petMessage {
+  flex-shrink: 0;
+}
+.desktopPet #miniUpdates {
+  min-height: 0;
 }
 .desktopPet .petMessage,
 .desktopPet .petControl {

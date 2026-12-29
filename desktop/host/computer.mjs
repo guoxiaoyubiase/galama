@@ -78,6 +78,11 @@ async function decide(luna, request, view, history, checks, signal, correction =
     ...format.schema,
     properties: { ...format.schema.properties, option: { type: 'integer', enum: allowed } },
   };
+  // An approved toggle or navigation target is not a text field. Scope
+  // the response format to the choices actually offered on this turn,
+  // even when unrelated blank inputs exist in the same window.
+  if (!options.some(({ kind }) => kind === 'fill' || kind === 'write'))
+    schema.properties.value = { type: 'string', enum: [''] };
   if (sources.length) {
     schema.required = [...schema.required, 'otherQuotes'];
     schema.properties.otherQuotes = {

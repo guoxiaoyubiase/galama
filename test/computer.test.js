@@ -20,7 +20,8 @@ function fixture({
   const controller = new AbortController();
   const events = [],
     ops = [],
-    turns = [];
+    turns = [],
+    formats = [];
   const engine = {
     device: {
       native: {
@@ -48,7 +49,8 @@ function fixture({
       },
     },
     luna: {
-      async request({ input }) {
+      async request({ input, text }) {
+        formats.push(text.format.schema.properties.value);
         turns.push(JSON.parse(input));
         const next = plans.shift();
         return { output: JSON.stringify(typeof next === 'function' ? next(controller) : next) };
@@ -70,8 +72,31 @@ function fixture({
       signal: controller.signal,
       progress: () => {},
     });
-  return { run, events, ops, turns };
+  return { run, events, ops, turns, formats };
 }
+
+test('text is allowed only for an offered write, even next to checkboxes and across steps', async () => {
+  const toggle = { kind: 'uncheck', label: '自动换行' };
+  const states = [[textbox, toggle], [textbox], [preview], []];
+  const goal = '取消勾选「自动换行」，在标题框填写「下周计划」，再点击「预览」。';
+  const f = fixture({ goal, states, plans: [use(2), use(1, '下周计划'), use(1), done] });
+  assert.ok(!(await f.run()).attention);
+  assert.deepEqual(f.ops, [
+    ['自动换行', ''],
+    ['标题', '下周计划'],
+    ['预览', ''],
+  ]);
+  assert.deepEqual(
+    f.formats.map(s => s.enum),
+    [[''], undefined, [''], ['']],
+  );
+  const invalid = fixture({ goal, states, plans: [use(2, '自动换行')] });
+  assert.match((await invalid.run()).summary, /不能接收文字/);
+  assert.deepEqual(invalid.ops, []);
+  const web = fixture({ ...manual, plans: [use(1), use(1), quoted] });
+  assert.equal((await web.run()).quote, quoted.quote);
+  assert.ok(web.formats.every(s => s.enum?.length === 1 && s.enum[0] === ''));
+});
 
 const manual = {
   target: 'browser',

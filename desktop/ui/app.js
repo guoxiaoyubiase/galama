@@ -458,7 +458,7 @@ async function refresh() {
       }
       profile();
       resize();
-      if (data.openDetail === 'plans') await openPanel('plans');
+      if (['plans', 'decisions'].includes(data.openDetail)) await openPanel(data.openDetail);
       else if (data.openDetail)
         await showRail('activity', data.openDetail === 'activity' ? undefined : data.openDetail);
       await refreshRail();
