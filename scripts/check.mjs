@@ -75,19 +75,20 @@ for (const [layer, result, allowed] of [
 }
 const sources = readdirSync('desktop', { recursive: true }).map(f => 'desktop/' + f.replaceAll('\\', '/'));
 const scripts = sources.filter(s => /\.(mjs|js|cjs)$/.test(s));
-const preload = 'desktop/preload/index.cjs';
+const preload = 'desktop/preload/index.cjs',
+  petPreload = 'desktop/preload/pet.cjs';
 const review = 'desktop/renderer/review.js';
 assert.deepEqual(
   [
     ...new Set(
       [main, diagnostic, host, windowHost, browser]
         .flatMap(result => Object.keys(result.metafile.inputs))
-        .concat(preload, review, 'desktop/host/galama-pdf.mjs'),
+        .concat(preload, petPreload, review, 'desktop/host/galama-pdf.mjs'),
     ),
   ].sort(),
   scripts.sort(),
 );
-for (const script of [preload, review])
+for (const script of [preload, petPreload, review])
   execFileSync(process.execPath, ['--check', script], { windowsHide: true });
 const assets = Object.keys(poses)
   .filter(k => k !== 'auto')
@@ -128,7 +129,7 @@ for (const [name, [width, height, color, bytes]] of Object.entries(sizes)) {
   assert.equal(color, 6, 'Preserve RGBA transparency');
   assert.ok(bytes <= (sidebar ? 8 : 384) * 1024, 'Unexpected portrait size ' + name);
 }
-assert.ok(bundled.every(x => x.endsWith('.png') || x.endsWith('.mjs')));
+assert.ok(bundled.every(x => x.endsWith('.png') || x.endsWith('.mjs') || x === 'out/preload/galama-pet.cjs'));
 assert.ok(length < 208 * 1024, 'Keep full portraits and third-party runtimes out of the UI bundle');
 const html = read('desktop/ui/index.html');
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
@@ -142,6 +143,13 @@ assert.doesNotMatch(
   /new BrowserWindow\b|navigator\.mediaDevices|new AudioContext|speechSynthesis|webContents\.executeJavaScriptInIsolatedWorld/,
 );
 assert.match(read(preload), /allow-scripts/);
+assert.ok(bundled.includes('out/preload/galama-pet.cjs'));
+assert.doesNotMatch(read('desktop/preload/pet.cjs'), /exposeInMainWorld|galama:action|galama:files/);
+assert.match(read('desktop/native/Control.cs'), /initial && grant\[i\]=="DESKTOP" && window\.Display==null/);
+assert.doesNotMatch(
+  read('desktop/native/Screen.cs'),
+  /SendInput|mouse_event|keybd_event|SetCursorPos|File\.|WebClient|AttachThreadInput/,
+);
 assert.doesNotMatch(read('desktop/native/Control.cs'), /CopyFromScreen|GetDesktopWindow|GetWindowDC|BitBlt/);
 assert.doesNotMatch(app, /\b(?:desktopCapturer|MediaRecorder|getDisplayMedia)\b/);
 assert.doesNotMatch(read(preload), /allow-same-origin|allow-popups/);

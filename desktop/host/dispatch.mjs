@@ -6,7 +6,7 @@ import { sensitive } from '../shared/content.mjs';
 import { bindLine } from './worklines.mjs';
 import { remoteProject } from '../shared/scope.mjs';
 import { directLaunch, fmt } from './actions.mjs';
-import { namedWindow, needsVisibleText, requestText } from './control-policy.mjs';
+import { windowScope, requestText } from './control-policy.mjs';
 import { approvedPages, exploreSite } from '../shared/web-policy.mjs';
 
 const verifyText = {
@@ -64,11 +64,41 @@ function approval(p, settings, input, scope) {
           ? '本次还会将可见的标签和状态文字交给模型，跳过输入框内容。'
           : '在本机比对指定的状态文字，只报告匹配结果。'
         : '') + '实况仅在本机显示，画面不传给模型。';
+    if (p.target === 'window' && p.desktop) {
+      const list =
+        p.windows?.map(w => '「' + w.label + '」').join('、') ||
+        (p.windowTitle ? '「' + p.windowTitle + '」' : '用鼠标指向的窗口');
+      if (p.transfer)
+        return (
+          '将在本机显示所在的整块屏幕，逐个核对' +
+          list +
+          '。只从第一个窗口匹配以「' +
+          p.transfer.prefix +
+          '」开头的一行可见文字。你核对原文后，才会填入第二个窗口的空白「' +
+          p.transfer.field +
+          '」输入框。原文不交给模型，不使用剪贴板。'
+        );
+      return (
+        '会将选定窗口移到前面，并在本机显示它所在的整块屏幕，包括其他可见内容。请先收起私人信息。仅操作' +
+        list +
+        '，开始前逐个核对，共最多 12 步。模型会收到可用控件名称和操作结果。' +
+        video
+      );
+    }
     if (p.target === 'window' && p.windowTitle)
       return (
         '只匹配标题完整等于「' +
         p.windowTitle +
         '」的窗口。核对应用后才可操作，最多 12 步。可用控件名称和操作结果会交给模型。' +
+        video
+      );
+    if (p.carry)
+      return (
+        '继续使用已保留的隔离网页。当前页 ' +
+        p.url +
+        (p.tabList?.length > 1 ? '  可切换的标签页 ' + p.tabList.join('、') : '') +
+        '。' +
+        controls.browser +
         video
       );
     return (
@@ -182,14 +212,13 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
     '任务可能含有凭证，请去除后再试。',
   );
   if (p.kind === 'computer' && p.target === 'window') {
-    const title = namedWindow(p.goal);
-    if (title) p.windowTitle = title;
-    if (needsVisibleText(p.goal)) p.readText = true;
+    Object.assign(p, windowScope(p.goal, turn.payload.tools?.desktop));
   }
   if (p.kind === 'computer' && p.target === 'browser') {
     p.pages = approvedPages(p.url, p.goal);
   }
   if (
+    !p.carry &&
     turn.payload.tools?.mobile &&
     (p.kind === 'browse' || (p.kind === 'computer' && p.target === 'browser'))
   )

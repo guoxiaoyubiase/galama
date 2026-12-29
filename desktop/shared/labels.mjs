@@ -6,6 +6,7 @@ export const modelProfiles = Object.freeze({
   balanced: { name: '均衡', assistantEffort: 'auto', workerEffort: 'medium' },
   deep: { name: '极致', assistantEffort: 'high', workerEffort: 'high' },
 });
+export const petScales = Object.freeze({ 75: '小', 100: '标准', 135: '大' });
 export const poses = Object.freeze({
   auto: '轮换',
   pet: '托腮',

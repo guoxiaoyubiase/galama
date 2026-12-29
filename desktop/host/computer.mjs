@@ -2,6 +2,7 @@
 // an option number into a live target. A model cannot address a process, pass
 // a selector/script or manufacture completion evidence.
 import { ensure, InputError, jsonReply, text } from '../shared/spec.mjs';
+import { windowRoute } from './window-route.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { sensitive } from '../shared/content.mjs';
 import { sourceMatch, approvedPages, webInputs } from '../shared/web-policy.mjs';
@@ -14,7 +15,6 @@ import {
   remaining,
   content,
   namedWindow,
-  namedControls,
   requestText,
   needsVisibleText,
 } from './control-policy.mjs';
@@ -44,7 +44,7 @@ const instructions = [
 ].join('\n');
 const guide = {
   window:
-    '当前窗口已由用户选定并确认。fill 向尚未填写的普通输入框填入目标原文，value 是用户指定的内容，不含包裹文字的引号。click 点击指定的浏览按钮，tab 切换指定标签页，check 勾选指定复选框，uncheck 取消勾选指定复选框，select 选中单选项。除 fill 外 value 必须为空，未明确要求时不要改动选择。scrollTop 和 scrollBottom 把指定的区域滚到顶部或底部，item 选中列表项，openNode 展开节点，closeNode 折叠节点。填写多个输入框时下一轮继续填剩余字段。仅当请求读取状态或文字且有 body 时，在 done 的 summary 中用中文回答，并在 quote 中逐字引用当前 body 中 2 至 120 字的原文，其他情况两项都留空。',
+    '当前窗口已由用户选定并确认。跨应用时 surface 为从 0 开始的窗口编号，自动切换到下一步对应的原窗口。不同窗口可有同名控件。fill 向尚未填写的普通输入框填入目标原文，value 是用户指定的内容，不含包裹文字的引号。click 点击指定的浏览按钮，tab 切换指定标签页，check 勾选指定复选框，uncheck 取消勾选指定复选框，select 选中单选项。除 fill 外 value 必须为空，未明确要求时不要改动选择。scrollTop 和 scrollBottom 把指定的区域滚到顶部或底部，item 选中列表项，combo 根据已指定的下拉框和选项选择，openNode 展开节点，closeNode 折叠节点。填写多个输入框时下一轮继续填剩余字段。仅当请求读取状态或文字且有 body 时，在 done 的 summary 中用中文回答，并在 quote 中逐字引用当前 body 中 2 至 120 字的原文，其他情况两项都留空。',
   notepad:
     '本次只向新建的空白记事本写入草稿。选择 write，将一次写完的完整正文放入 value。summary 和 quote 始终留空。',
   browser:
@@ -204,6 +204,9 @@ export async function runComputer({ engine, job, signal, progress }) {
   };
   if (prohibited(goal)) return handoff('操作涉及受限内容，请你亲自处理。没有执行电脑操作。');
   let required = readbackPlan(request);
+  const transfer = required.window?.transfer;
+  if ((transfer || request.transfer) && (!request.windows || !transfer || !request.transfer))
+    return handoff('请重新发起并核对这次跨应用填写。');
   if (required.clicks > steps || required.named.length > steps)
     return handoff('要求超过 12 步，请分开操作。本轮尚未执行。');
   ensure(!engine.control, '另一个电脑操作正在使用本机。');
@@ -218,6 +221,7 @@ export async function runComputer({ engine, job, signal, progress }) {
     extraScans = 0;
 
   function validate(input, used) {
+    ensure(!transfer, '跨窗口填写已绑定核对过的原文和输入框。需要更改请停止后重新发起。');
     // Once dispatched, this single write must finish with its own receipt.
     // Reject steering before MiniSkydive cancels the only active task.
     ensure(target !== 'notepad' || !duplex.executing, '记事本正在写入，请等待回读后核对。');
@@ -233,7 +237,8 @@ export async function runComputer({ engine, job, signal, progress }) {
     ensure(!prohibited(next), '新目标涉及受限内容，请你亲自处理。');
     const title = namedWindow(next);
     ensure(
-      (!title || title === request.windowTitle) &&
+      (!title || title === route?.title) &&
+        !(request.windows && /第[一二三四1-4]个窗口|窗口[一二三四1-4]/u.test(next)) &&
         !/(?:https?:|www\.|@(?:browser|computer)-use|(?:换到|改用|另一个|其他|别的)窗口)/iu.test(next),
       '改口只操作原来的窗口或网站。更换目标请停止后重新发起。',
     );
@@ -262,33 +267,51 @@ export async function runComputer({ engine, job, signal, progress }) {
     return { result: handoff(reason) };
   }
 
-  const controls = () => required.named.filter(s => namedControls.has(s.kind));
   async function plan(goal, planning) {
-    if (!surface) {
+    let switched = false;
+    if (route) {
+      const revisionAtStart = duplex.revision;
+      const current = await route.select(required, remaining(required, observed.slice(start)).named[0]);
+      // A second confirmation advanced the dispatch barrier. Return before
+      // paying for a model decision MiniSkydive would have to discard.
+      if (revisionAtStart !== duplex.revision) return null;
+      if (surface !== current) {
+        switched = !!request.windows;
+        release?.();
+        surface = current;
+        release = engine.previews?.open(job, combined, surface.frame);
+      }
+    } else if (!surface) {
       opening ??=
         target === 'browser'
-          ? engine.device.browserContext.interactive(request, combined, progress)
-          : engine.device.native.session(target, combined, progress, {
-              title: request.windowTitle,
-              original: request.operation?.window,
-              written: prefix.filter(row => row.kind === 'fill'),
-              readText,
-              names: controls(),
-              confirm: info =>
-                duplex.confirmWindow(readText && !shareText ? { ...info, statusOnly: true } : info),
-            });
+          ? request.carry
+            ? engine.browserDesk.checkout(job, combined)
+            : engine.device.browserContext.interactive(request, combined, progress)
+          : engine.device.native.session(target, combined, progress);
       surface = await opening;
-      if (request.operation?.window)
-        ensure(surface.binding === request.operation.window, '请核对原窗口，未执行后续动作。');
       release = engine.previews?.open(job, combined, surface.frame);
-      duplex.selecting = false;
+      if (target === 'browser' && surface.browse && !request.grantId) {
+        duplex.browser = {
+          mobile: () => !!surface.descriptor().mobile,
+          update: () => engine.signal?.(),
+          async browse(op, value) {
+            const result = await surface.browse(op, value, true);
+            combined.throwIfAborted();
+            if (op === 'mobile') {
+              release?.();
+              release = engine.previews?.open(job, combined, surface.frame);
+            }
+            return result;
+          },
+        };
+      }
     }
     planning.throwIfAborted();
     const revision = duplex.revision;
     let view, checks;
     async function inspect(refresh) {
       planning.throwIfAborted();
-      const raw = await surface.observe(goal, refresh, target === 'window' ? controls() : undefined);
+      const raw = await surface.observe(goal, refresh, route?.controls(required));
       planning.throwIfAborted();
       seenRevision = revision;
       ensure(
@@ -297,12 +320,24 @@ export async function runComputer({ engine, job, signal, progress }) {
       );
       // A status-only wait is checked locally. Model access to visible
       // labels also requires an explicit request to read the window.
-      view = target === 'window' && !(shareText && requestText(goal)) ? { ...raw, body: undefined } : raw;
+      view =
+        target === 'window' && !(route.canShare && requestText(goal)) ? { ...raw, body: undefined } : raw;
       checks = preview(view);
       return raw;
     }
     const available = () => view.choices.some(c => eligible(c, checks));
-    let raw = await inspect(seenRevision !== revision);
+    let raw = await inspect(switched || seenRevision !== revision);
+    if (transfer) {
+      // The routing model never sees the matched text. The approved
+      // field is selected locally; re-read the line at dispatch time.
+      return {
+        choice: route.destination(raw),
+        goal,
+        result: null,
+        signature: JSON.stringify(['transfer', transfer.field]),
+        display: '填入已确认的「' + transfer.field + '」',
+      };
+    }
     const next = checks.named[0];
     const missing = () =>
       next?.kind === 'fill' ? '「' + (next.field || '输入框') + '」' : '「' + next.label + '」';
@@ -395,14 +430,16 @@ export async function runComputer({ engine, job, signal, progress }) {
       value,
       goal,
       result: null,
-      signature: JSON.stringify([view.url, choice.kind, choice.label, value]),
+      signature: JSON.stringify([view.url, route?.index, choice.kind, choice.label, value]),
       display:
         '第 ' + (history.length + 1) + ' 步 · ' + description[choice.kind] + '「' + choice.label + '」',
     };
   }
 
   async function perform(cmd) {
-    const { choice, value } = cmd;
+    const { choice } = cmd;
+    const value = transfer ? await route.verifyTransfer() : cmd.value;
+    combined.throwIfAborted();
     // Persist the dispatch boundary before the native call. Losing the
     // receipt must never turn a possible effect into an automatic retry.
     const wait = choice.kind === 'wait';
@@ -413,16 +450,21 @@ export async function runComputer({ engine, job, signal, progress }) {
       typeof receipt === 'string' && !!receipt.trim() && !sensitive(receipt),
       '未收到可靠的操作回读，已停止。',
     );
-    history.push(receipt);
-    cmd.receipt = receipt;
+    const verified = request.windows
+      ? '「' + request.windows[route.index].label + '」 · ' + receipt
+      : receipt;
+    history.push(verified);
+    cmd.receipt = verified;
     observed.push({
       kind: choice.kind,
       label: choice.label,
       verified: true,
-      receipt,
-      ...(choice.kind === 'fill' ? { value } : {}),
+      receipt: verified,
+      ...(request.windows ? { surface: route.index } : {}),
+      ...(choice.kind === 'fill' && !transfer ? { value } : {}),
     });
     cmd.operation = operationRecord({ ...request, goal: cmd.goal }, history, observed.slice(start), surface);
+    if (transfer) return outcome();
     if (target === 'notepad') {
       if (release) await delay(800, undefined, { signal: combined });
       return { summary: receipt };
@@ -463,9 +505,34 @@ export async function runComputer({ engine, job, signal, progress }) {
     limit: steps,
     prior: history.length,
   });
+  const route =
+    target === 'window'
+      ? windowRoute(request, {
+          native: engine.device.native,
+          signal: combined,
+          progress,
+          duplex,
+          readText,
+          shareText,
+          prefix,
+        })
+      : undefined;
   engine.control = duplex;
   try {
-    return await duplex.run(goal);
+    const result = await duplex.run(goal);
+    if (
+      target === 'browser' &&
+      surface &&
+      engine.browserDesk &&
+      !result?.attention &&
+      !combined.aborted &&
+      !engine.closed
+    ) {
+      release?.();
+      release = undefined;
+      if (await engine.browserDesk.keep(job, surface)) surface = undefined;
+    }
+    return result;
   } catch (e) {
     signal.throwIfAborted();
     if (timeout.aborted) return handoff('本轮操作已超时，已停止。请检查当前窗口。');
@@ -474,6 +541,7 @@ export async function runComputer({ engine, job, signal, progress }) {
   } finally {
     release?.();
     if (engine.control === duplex) engine.control = undefined;
-    await surface?.dispose();
+    if (route) await route.close();
+    else await surface?.dispose();
   }
 }

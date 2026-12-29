@@ -46,6 +46,7 @@ export class Duplex {
   #result = Promise.withResolvers();
   #planning;
   #window;
+  #browsing = false;
   #seen = [];
 
   constructor({ job, signal, plan, perform, progress, validate, revised, limit, prior = 0 }) {
@@ -54,23 +55,38 @@ export class Duplex {
     this._cancel_event.clear();
   }
 
-  snapshot() {
+  // Only an idle pause on the current browser surface may accept manual
+  // inspection. A previous decision or native readback must settle first.
+  #canBrowse() {
+    return (
+      this.browser && !this._resume_event.is_set() && !this.executing && !this.#planning && !this.replacing
+    );
+  }
+  snapshot(compact = false) {
     if (this.closed || this.signal.aborted) return;
-    return {
+    const state = {
       id: this.job.id,
       space: this.job.space,
       token: this.token,
       revision: this.revision,
       selecting: this.selecting,
-      candidate: this.#window?.candidate,
-      lastAction: this.lastAction,
       target: this.job.payload.target,
-      goal: this._current_goal,
       paused: !this._resume_event.is_set(),
-      help: this.help,
       executing: this.executing,
       replacing: this.replacing,
       count: this.prior + this.#seen.length,
+    };
+    // The PET follows one global operator across conversations. It never
+    // needs the goal, candidate title, proposed text or web controls.
+    if (compact) return { ...state, review: !!this.#window?.candidate?.transfer };
+    return {
+      ...state,
+      candidate: this.#window?.candidate,
+      lastAction: this.lastAction,
+      ...(this.job.payload.desktop ? { desktop: true, onWindow: this.onWindow } : {}),
+      goal: this._current_goal,
+      ...(this.#canBrowse() ? { manual: { mobile: this.browser.mobile() } } : {}),
+      help: this.help,
       limit: this.limit,
     };
   }
@@ -97,7 +113,9 @@ export class Duplex {
   async confirmWindow(candidate) {
     this.signal.throwIfAborted();
     this.#window = { candidate, ...Promise.withResolvers() };
-    this.progress('请在小狐娘中核对应用和窗口标题。');
+    this.progress(
+      candidate.transfer ? '请在小狐娘会话中核对要填入的原文。' : '请在小狐娘中核对应用和窗口标题。',
+    );
     try {
       await interruptible(this.#window.promise, this.signal);
     } finally {
@@ -124,6 +142,23 @@ export class Duplex {
       !this.closed && !this.signal.aborted && !this.replacing && revision === this.revision,
       '操作状态已更新，请核对当前目标。',
     );
+    ensure(!this.#browsing, '请等待当前网页完成刷新，或直接停止。');
+    if (action === 'browse') {
+      ensure(
+        this.#canBrowse() && ['scroll', 'quote', 'find', 'mobile'].includes(text?.op),
+        '请先暂停并等待当前网页完成操作。',
+      );
+      this.#browsing = true;
+      try {
+        const result = await this.browser.browse(text.op, text.value);
+        this.signal.throwIfAborted();
+        ensure(!this.closed, '这次操作已经结束。');
+        if (text.op !== 'quote') this.revision++;
+        return result;
+      } finally {
+        this.#browsing = false;
+      }
+    }
     if (action === 'allow') {
       ensure(this.selecting && this.#window && !this.#window.accepted, '窗口确认已失效。');
       this.#window.accepted = true;
@@ -215,6 +250,7 @@ export class Duplex {
       throw error;
     } finally {
       this.#planning = undefined;
+      if (!this.closed && !this.signal.aborted && this.#canBrowse()) this.browser.update();
     }
   }
 

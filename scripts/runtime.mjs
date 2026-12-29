@@ -17,7 +17,7 @@ const result = await build({
   },
   define: {
     'import.meta.galamaControl': JSON.stringify(
-      ['Control.cs', 'Office.cs']
+      ['Control.cs', 'Office.cs', 'Screen.cs']
         .map(file => readFileSync('desktop/native/' + file, 'utf8').replaceAll('\r\n', '\n'))
         .join('\n'),
     ),

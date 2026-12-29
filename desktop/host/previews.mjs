@@ -28,13 +28,23 @@ export class Previews {
       (!native && !['computer', 'browse'].includes(job.kind))
     )
       return;
-    const { space, id, kind, payload } = job;
-    const ref = {
-      space,
-      id,
-      token: randomUUID(),
-      target: native ? 'embedded' : kind === 'browse' ? 'read' : payload.target,
-    };
+    const { kind, payload } = job;
+    const target = native
+      ? 'embedded'
+      : kind === 'browse'
+        ? 'read'
+        : payload.desktop && payload.target === 'window'
+          ? 'desktop'
+          : payload.target;
+    return this.#register(job, target, signal, frame);
+  }
+
+  retained(entry) {
+    return this.#register(entry, 'retained', entry.controller.signal, entry.surface.frame);
+  }
+
+  #register({ space, id }, target, signal, frame) {
+    const ref = { space, id, target, token: randomUUID() };
     const item = { ref, frame, signal };
     this.#views.set(ref.token, item);
     return () => {
@@ -45,7 +55,9 @@ export class Previews {
 
   current(space, control) {
     // An active controller, even while selecting, takes priority over readers.
+    let desk;
     for (const { ref, signal } of this.#views.values()) {
+      if (!control && !signal.aborted && ref.space === space && ref.target === 'retained') desk = ref;
       if (
         ref.space === space &&
         !signal.aborted &&
@@ -53,6 +65,7 @@ export class Previews {
       )
         return ref;
     }
+    return desk;
   }
 
   async pull(input, current) {

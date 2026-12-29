@@ -1,5 +1,4 @@
-/* Frameless overlay within ZCode. Its transparent area is kept as small
-   as the current pose and controls. There is no additional top-level window. */
+/* The optional desktop PET and the in-app PET use the same compact view. */
 html.mini,
 .mini body,
 .mini #chat {
@@ -44,13 +43,13 @@ html.mini,
 }
 .mini #shell #avatar {
   display: block;
-  width: 137px;
-  height: 148px;
+  width: calc(137px * var(--petScale, 1));
+  height: calc(148px * var(--petScale, 1));
   filter: drop-shadow(0 2px 2px #1112);
   transition: none;
   pointer-events: none;
 }
-.mini #profile.busy::after {
+.mini:not(.quietPet) #profile.busy::after {
   content: '';
   position: absolute;
   right: 23px;
@@ -203,4 +202,84 @@ html.mini,
 .miniItem small {
   font-size: 13px;
 }
-.miniMore{width:100%;display:flex;justify-content:center;padding:8px;background:var(--card);border-top:1px solid var(--line)}
+.miniMore {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  padding: 8px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+
+.desktopPet #shell {
+  gap: 6px;
+}
+.desktopPet .petMessage,
+.desktopPet .petControl {
+  display: flex;
+  align-items: center;
+  background: var(--compact);
+  color: var(--ink);
+  border-radius: 24px;
+  box-shadow: var(--lift);
+  font-size: 13px;
+}
+.desktopPet .petMessage {
+  padding: 5px 13px;
+  white-space: nowrap;
+  max-width: 100%;
+  margin-top: 3px;
+}
+.desktopPet .petControl {
+  padding: 4px;
+  gap: 1px;
+  flex-shrink: 0;
+}
+.desktopPet .petControl button {
+  border-radius: 22px;
+  display: flex;
+  align-items: center;
+  padding: 7px 10px;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.desktopPet .petControl button:hover {
+  background: var(--soft);
+}
+.desktopPet .petControl .petStop {
+  background: #903437;
+  color: white;
+}
+.desktopPet .petControl .petStop:hover {
+  background: #b5232e;
+}
+.desktopPet .petStop svg {
+  width: 15px;
+  height: 15px;
+}
+.desktopPet.rescue #shell #avatar {
+  width: 58px;
+  height: 63px;
+}
+.desktopPet.rescue #shell {
+  gap: 3px;
+}
+
+.desktopPet.carried #avatar {
+  transform: translateY(-2px) rotate(-3deg);
+}
+.desktopPet .petMessage {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: block;
+}
+.desktopPet #shell #profile {
+  flex-shrink: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .desktopPet.carried #avatar {
+    transform: none;
+  }
+}

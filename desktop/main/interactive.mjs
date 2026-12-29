@@ -144,6 +144,10 @@ export async function interactive(context, request, signal, progress) {
     ensure(!visited.has(current), '网页跳回了已访问的内容，请手动核对。');
     visited.add(current);
     trail.splice(++cursor, trail.length, current);
+    if (trail.length > 24) {
+      trail.shift();
+      cursor--;
+    }
     await observe();
     pages.push({ title: view.title, url: current });
   }
@@ -153,6 +157,37 @@ export async function interactive(context, request, signal, progress) {
     return {
       links: pages,
       frame: host.frame,
+      get mobile() {
+        return host.mobile;
+      },
+      park() {
+        used.clear();
+        previous.clear();
+        host.rest();
+      },
+      async renew(nextGoal) {
+        used.clear();
+        previous.clear();
+        pages.length = 0;
+        visited.clear();
+        visited.add(current);
+        goal = nextGoal;
+        await observe();
+        pages.push({ title: view.title, url: view.url });
+        return view;
+      },
+      async browse(op, value) {
+        signal.throwIfAborted();
+        if (['find', 'quote', 'scroll', 'mobile'].includes(op)) return host.browse(current, op, value);
+        ensure(op === 'back' || op === 'forward' || op === 'reload', '无效的浏览操作。');
+        const next = cursor + (op === 'back' ? -1 : op === 'forward' ? 1 : 0);
+        const href = trail[next];
+        ensure(href, op === 'back' ? '已经是第一页。' : '没有下一页。');
+        current = await host.navigate(href);
+        ensure(current === href, '历史页面的地址已变化，请重新核对。');
+        cursor = next;
+        await observe();
+      },
       observe: (nextGoal, refresh) => {
         if (!refresh) return view;
         if (goal !== nextGoal) previous.clear();

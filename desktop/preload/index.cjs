@@ -96,7 +96,7 @@
       port = null;
       frame = null;
     }
-    ipcRenderer.send('galama:visible', active());
+    ipcRenderer.send('galama:visible', active(), theme());
   }
   let openTimer = 0;
   // Let the workspace finish restoring its terminal layout before changing
@@ -120,7 +120,15 @@
       navigation() ? 80 : 380,
     );
   }
-  const sendTheme = () => send('theme', theme());
+  let previousTheme;
+  const sendTheme = () => {
+    const next = theme();
+    send('theme', next);
+    if (next !== previousTheme) {
+      previousTheme = next;
+      tellHost();
+    }
+  };
   const ready = () => {
     const root = document.documentElement;
     new MutationObserver(sendTheme).observe(root, {
@@ -205,7 +213,10 @@
     tellHost();
   });
   window.addEventListener('galama:review-closed',()=>{tellHost();send('update');});
-  ipcRenderer.on('galama:open', requestOpen);
+  ipcRenderer.on('galama:open',(_e,detail)=>{
+    if(detail){requested=detail;if(active()) send('update');}
+    requestOpen();
+  });
   ipcRenderer.on('galama:update', (_e, value) => {
     const root = document.documentElement;
     if (root) {

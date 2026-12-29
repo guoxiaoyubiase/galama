@@ -6,13 +6,14 @@ export function webClient(call) {
     const send = data => call('web', { id, ...data }, signal);
     const dispose = () => call('web', { id, kind: 'close' }).catch(() => {});
     if (mode === 'interactive') progress('正在隔离浏览器打开 ' + new URL(request.url).hostname);
-    const state = await send({
+    let state = await send({
       kind: mode,
       request: {
         url: request.url,
         goal: request.goal,
         pages: request.pages,
         mobile: request.mobile === true,
+        windowId: mode === 'local' ? request.windowId : undefined,
       },
     });
     const frame = since => send({ kind: 'frame', since });
@@ -30,8 +31,33 @@ export function webClient(call) {
         dispose,
       };
     }
-    return {
+    if (!state) return;
+    const manual = {
       frame,
+      descriptor() {
+        const { title, url, pages } = state.view;
+        return { title, url, pages, mobile: !!state.mobile };
+      },
+      async browse(op, value, paused = false) {
+        const update = await send({ kind: paused ? 'manual' : 'browse', op, value });
+        state = { view: update.view, mobile: update.mobile, links: state.links };
+        return update.result;
+      },
+      dispose,
+    };
+    if (mode === 'local') return manual;
+    return {
+      ...manual,
+      async park(next) {
+        const { title, url, pages } = state.view;
+        await send({ kind: 'park' });
+        state = { view: { title, url, pages }, mobile: state.mobile };
+        signal = next;
+      },
+      async renew(goal, next) {
+        signal = next;
+        state = await send({ kind: 'renew', request: { goal } });
+      },
       get links() {
         return state.links;
       },
@@ -43,14 +69,13 @@ export function webClient(call) {
         const index = state.view.choices.indexOf(choice);
         ensure(index >= 0, '网页选项已变化。');
         const result = await send({ kind: 'use', index });
-        state.links = result.links;
-        state.view = result.view;
+        state = result;
         return result.receipt;
       },
-      dispose,
     };
   }
   return {
+    local: (request, signal) => open(request, signal, 'local'),
     reader: (request, signal) => open(request, signal, 'read'),
     interactive: (request, signal, progress) => open(request, signal, 'interactive', progress),
   };

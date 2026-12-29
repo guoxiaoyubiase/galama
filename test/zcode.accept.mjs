@@ -52,6 +52,8 @@ console.log('Fresh Desktop profile', profile);
 let app, page, frame, nav;
 const errors = [];
 const shoot = async (name, p = page) =>
+  !flag('screen-stop') &&
+  !flag('screen-route') &&
   p.screenshot({ path: join(profile, name + '.png'), animations: 'disabled', scale: 'css', timeout: 7000 });
 const enableErrors = p => {
   p.on('pageerror', e => {
@@ -985,6 +987,255 @@ async function appearance() {
     .evaluate(el => el.blur());
   console.log('PASS six distinct portraits, rotation and both themes');
 }
+async function verifyHitTest(pet, selectors) {
+  const { toolchain } = await import('../desktop/host/native.mjs');
+  const path = join(profile, 'PetRegion.exe');
+  const run = promisify(execFile);
+  const opts = {
+    cwd: profile,
+    timeout: 12000,
+    windowsHide: true,
+    env: { ...process.env, OPENAI_API_KEY: '' },
+  };
+  if (!(await readFile(path).catch(() => null))) {
+    const compiler = await toolchain('v4.0.30319', resolve('test/computer-use/PetRegion.cs')).catch(() =>
+      toolchain('v3.5', resolve('test/computer-use/PetRegion.cs')),
+    );
+    await run(compiler.csc, ['/out:' + path, ...compiler.args], opts);
+  }
+  await sleep(300);
+  const info = await app.evaluate(({ BaseWindow }) => {
+    const owner = BaseWindow.getAllWindows().find(w =>
+      w.contentView.children.some(c => c.webContents?.getURL().endsWith('#desktop-pet')),
+    );
+    return [owner.getNativeWindowHandle().readUInt32LE(0), process.pid];
+  });
+  const points = await pet.evaluate(items => {
+    const result = [9900, 2800];
+    for (const key of items) {
+      const r = document.querySelector(key).getBoundingClientRect();
+      result.push(
+        Math.round((10000 * (r.left + r.width / 2)) / innerWidth),
+        Math.round((10000 * (r.top + r.height / 2)) / innerHeight),
+      );
+    }
+    return result;
+  }, selectors);
+  const { stdout } = await run(path, [...info, ...points].map(String), opts);
+  const [kind, width, height, transparent, ...hits] = stdout.trim().split(' ').map(Number);
+  console.log('Window mask', kind, width, height, 'clear corner', !transparent, 'hits', hits);
+  assert.ok(kind >= 2);
+  assert.equal(transparent, 0);
+  assert.ok(
+    hits.every(x => x === 1),
+    JSON.stringify(selectors),
+  );
+}
+// Choose a native menu item on the fixture PET only. Do not move the physical
+// cursor or depend on the OS menu language, animation or screen coordinates.
+async function choosePetMenu(label, sublabel) {
+  return app.evaluate(
+    ({ Menu, webContents }, [label, sublabel]) => {
+      const pet = webContents.getAllWebContents().find(w => w.getURL().endsWith('#desktop-pet'));
+      const popup = Menu.prototype.popup;
+      let menu;
+      try {
+        Menu.prototype.popup = function () {
+          menu = this;
+        };
+        pet.emit('context-menu', { preventDefault() {} }, { isEditable: false });
+      } finally {
+        Menu.prototype.popup = popup;
+      }
+      const item = menu?.items.find(i => i.label === label);
+      const found = sublabel ? item?.submenu?.items.find(i => i.label === sublabel) : item;
+      if (!found || !found.enabled) throw new Error('Missing menu entry ' + label + '/' + sublabel);
+      const before = found.checked;
+      found.click(undefined, undefined, {});
+      return before;
+    },
+    [label, sublabel],
+  );
+}
+async function desktopPet() {
+  const state = () =>
+    app.evaluate(({ BaseWindow, BrowserWindow, webContents }) => {
+      const pet = webContents.getAllWebContents().find(w => w.getURL().endsWith('#desktop-pet'));
+      const w = BaseWindow.getAllWindows().find(w => w.contentView.children.some(c => c.webContents === pet));
+      const main = BrowserWindow.getAllWindows().find(w =>
+        w.webContents.getURL().includes('/renderer/index.html'),
+      );
+      return {
+        pet: !!pet,
+        visible: w?.isVisible(),
+        top: w?.isAlwaysOnTop(),
+        bounds: w?.getBounds(),
+        minimized: main?.isMinimized(),
+      };
+    });
+  const draft = '主页面发往桌面的草稿';
+  await frame.locator('#text').fill(draft);
+  await button(frame, '菜单').click();
+  await frame.locator('#sheet').getByText('显示桌面 PET', { exact: true }).click();
+  const find = () =>
+    app
+      .context()
+      .pages()
+      .find(w => w.url().endsWith('#desktop-pet'));
+  for (let i = 0; i < 50 && !find(); i++) await sleep(120);
+  const pet = find();
+  console.log('Desktop PET', await state());
+  assert.ok(pet, 'No PET web contents');
+  enableErrors(pet);
+  pet.setDefaultTimeout(10000);
+  await button(pet, '写消息').waitFor();
+  await pet.locator('#avatar').evaluate(img => img.decode());
+  await sleep(500);
+  assert.equal((await state()).top, true);
+  const expectedTheme = await frame.locator('html').getAttribute('data-theme');
+  assert.ok(['dark', 'light'].includes(expectedTheme));
+  assert.equal(await pet.locator('html').getAttribute('data-theme'), expectedTheme);
+  await shoot('desktop-pet', pet);
+  const compact = ['#avatar', '#miniTools button:first-child', '#miniTools button:last-child'];
+  await verifyHitTest(pet, compact);
+  const standard = (await state()).bounds;
+  for (const [label, factor] of [
+    ['大', 1.35],
+    ['小', 0.75],
+    ['标准', 1],
+  ]) {
+    await choosePetMenu('大小', label);
+    await pet.waitForFunction(
+      n => Number(getComputedStyle(document.documentElement).getPropertyValue('--petScale')) === n,
+      factor,
+    );
+    await verifyHitTest(pet, compact);
+    const b = (await state()).bounds;
+    assert.equal(Math.sign(b.height - standard.height), Math.sign(factor - 1));
+    assert.ok(Math.abs(b.y + b.height - standard.y - standard.height) < 2);
+    if (factor === 1.35) await shoot('desktop-large', pet);
+  }
+  await choosePetMenu('形象', '阅读');
+  await pet.locator('#avatar[data-pose=study]').evaluate(el => el.decode());
+  await verifyHitTest(pet, compact);
+  await choosePetMenu('形象', '轮换');
+  await pet.locator('#avatar[data-pose=pet]').waitFor();
+  assert.equal(await choosePetMenu('安静模式'), false);
+  await pet.locator('html.quietPet').waitFor();
+  assert.equal(await choosePetMenu('安静模式'), true);
+  await pet.locator('html:not(.quietPet)').waitFor();
+  await choosePetMenu('回到主屏');
+  assert.equal(await choosePetMenu('拖动惯性'), false);
+  await sleep(350);
+  // Use synthetic cursor samples with the real OS window. No physical
+  // cursor movement or input to other apps during a test drag.
+  const beforeDrag = (await state()).bounds;
+  const pt = await pet.locator('#profile').boundingBox();
+  const x = Math.round(pt.x + pt.width / 2),
+    y = Math.round(pt.y + pt.height / 2);
+  await app.evaluate(({ screen }, start) => {
+    const actual = screen.getCursorScreenPoint;
+    const samples = [0, -80, -80, -80];
+    screen.getCursorScreenPoint = () => ({ x: start.x + 90 + (samples.shift() ?? -80), y: start.y + 90 });
+    globalThis.restoreGalamaTestCursor = () => {
+      screen.getCursorScreenPoint = actual;
+    };
+  }, beforeDrag);
+  try {
+    await pet.mouse.move(x, y);
+    await pet.mouse.down();
+    await sleep(35);
+    await pet.mouse.move(x - 55, y);
+    await pet.mouse.up();
+    await sleep(680);
+  } finally {
+    await app.evaluate(() => {
+      globalThis.restoreGalamaTestCursor();
+      delete globalThis.restoreGalamaTestCursor;
+    });
+  }
+  const afterDrag = (await state()).bounds;
+  assert.ok(afterDrag.x < beforeDrag.x - 95, JSON.stringify({ beforeDrag, afterDrag }));
+  assert.ok(Math.abs(afterDrag.y - beforeDrag.y) <= 1);
+  await verifyHitTest(pet, compact);
+  assert.equal(await choosePetMenu('拖动惯性'), true);
+  await choosePetMenu('回到主屏');
+  console.log('PASS bounded inertial drag with synthetic pointer samples', beforeDrag.x, afterDrag.x);
+  console.log('PASS native PET size, portrait, quiet mode, home, input and transparent hit regions');
+  await app.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()
+      .find(w => w.webContents.getURL().includes('/renderer/index.html'))
+      .minimize(),
+  );
+  await sleep(550);
+  const s = await state();
+  assert.ok(s.visible && s.minimized);
+  await choosePetMenu('写消息');
+  const box = pet.locator('#text');
+  await box.waitFor();
+  assert.equal(await box.inputValue(), draft);
+  await box.fill('请只回复计算结果。十八加二十九是多少？');
+  await sleep(300);
+  assert.ok((await state()).bounds.width > s.bounds.width);
+  await shoot('desktop-type', pet);
+  await verifyHitTest(pet, ['#avatar', '#plus', '#text', '#send']);
+  if (live) {
+    await box.press('Enter');
+    await pet.locator('.miniBadge').waitFor({ timeout: 65000 });
+    await pet.locator('#miniTools button').last().click();
+    await pet
+      .locator('.miniItem')
+      .filter({ hasText: /47|四十七/ })
+      .first()
+      .waitFor({ timeout: 12000 });
+    assert.ok((await state()).minimized);
+    await shoot('desktop-result', pet);
+  }
+  await pet.locator('#profile').click();
+  await sleep(600);
+  assert.ok(!(await state()).minimized);
+  if (live)
+    await frame
+      .locator('#thread')
+      .getByText(/47|四十七/)
+      .last()
+      .waitFor();
+  else assert.equal(await frame.locator('#text').inputValue(), await box.inputValue());
+  if (live && flag('pet-plans')) {
+    const answer = frame.locator('#thread .msg.assistant').last();
+    await answer.hover();
+    await button(answer, '引用回复').click();
+    await frame.locator('#replying').waitFor();
+    await choosePetMenu('写消息');
+    await button(pet, '取消引用').click();
+    await frame.locator('#replying').waitFor({ state: 'hidden' });
+    await pet.locator('#replying').waitFor({ state: 'hidden' });
+    console.log('PASS main reply is visible in PET draft and clearing it updates the original draft');
+    await box.fill('请在十二分钟后提醒我给山茶浇水，只提醒一次。');
+    await box.press('Enter');
+    await pet.locator('.petMessage').filter({ hasText: '分钟后有待办' }).waitFor({ timeout: 60000 });
+    await choosePetMenu('待办与跟进');
+    await pet.locator('.miniItem').filter({ hasText: '山茶' }).waitFor();
+    await shoot('desktop-agenda', pet);
+    await button(pet, '管理提醒与跟进').click();
+    const plan = frame.locator('#sheet');
+    await plan.getByText(/山茶/).first().waitFor();
+    await button(plan, '关闭').first().click();
+    console.log(
+      'PASS text reminder scheduled on the PET, discreet countdown, upcoming list and ZCode reminder management',
+    );
+  }
+  await button(frame, '菜单').click();
+  await frame.locator('#sheet').getByText('隐藏桌面 PET', { exact: true }).click();
+  for (let i = 0; i < 35 && find(); i++) await sleep(100);
+  assert.equal((await state()).pet, false);
+  await frame.locator('#text').fill('');
+  console.log(
+    'PASS desktop PET stays visible above minimized ZCode, shared drafts, main view and hide',
+    live ? 'with a model response' : '',
+  );
+}
+
 async function pet() {
   const workIds = () => {
     const db = new DatabaseSync(join(profile, 'Galama', 'data', 'galama.db'), { readOnly: true });
@@ -1220,6 +1471,338 @@ async function reconnectVideo(name) {
   await playing(name + '-restored');
   console.log('PASS narrow live playback and reconnect to the paused session');
 }
+// No screenshot is saved in this test, including on errors. The native
+// helper paints locally. All model inputs are synthetic instructions and UIA
+// names from our own process; only the test program's fields are modified.
+async function desktopRoute() {
+  const { probe } = await import('./computer-use/probe.mjs');
+  const suffix = Date.now().toString(36);
+  const windows = [];
+  try {
+    windows.push(await probe('Notes ' + suffix, 'NotesProbe'));
+    windows.push(await probe('Viewer ' + suffix, 'PreviewProbe'));
+    const [a, b] = windows;
+    await button(frame, '菜单').click();
+    await frame.locator('#sheet').getByText('显示桌面 PET', { exact: true }).click();
+    const transfer = flag('transfer');
+    await send(
+      transfer
+        ? '@computer-use 请把窗口「' +
+            a.name +
+            '」中以「尚未」开头的状态文字复制到窗口「' +
+            b.name +
+            '」的「内容」输入框。'
+        : '@computer-use 请在整个桌面跨应用操作。先在窗口「' +
+            a.name +
+            '」的标题框中填写「早安记录」，再到窗口「' +
+            b.name +
+            '」的标题框中填写「午后记录」，最后回到窗口「' +
+            a.name +
+            '」点击「预览」。',
+    );
+    const card = frame.locator('.workCard').last(),
+      bar = frame.locator('#operation'),
+      screen = frame.locator('#screen');
+    await card.waitFor({ timeout: 60000 });
+    assert.match(await card.innerText(), /整块屏幕/);
+    await button(card, '确认执行').click();
+    for (const [i, w] of windows.entries()) {
+      await bar.locator('.opCandidate').getByText(w.name, { exact: true }).waitFor({ timeout: 20000 });
+      assert.ok((await bar.innerText()).includes(i + 1 + '/2'));
+      for (const target of windows) assert.deepEqual((await target.read()).slice(0, 3), ['', '', 0]);
+      assert.ok(await screen.isHidden());
+      await button(bar, '允许此窗口和整屏实况').click();
+    }
+    if (transfer) {
+      await bar.locator('.opCandidate strong').filter({ hasText: '尚未预览' }).waitFor({ timeout: 16000 });
+      assert.equal(await bar.locator('.opCandidate strong').innerText(), '尚未预览');
+      assert.deepEqual((await b.read()).slice(0, 3), ['', '', 0]);
+      const pet = app
+        .context()
+        .pages()
+        .find(w => w.url().endsWith('#desktop-pet'));
+      assert.ok(pet);
+      assert.doesNotMatch(await pet.locator('body').innerText(), /尚未预览/);
+      await button(bar, '确认填入').click();
+      const results = await checkedSteps();
+      await videoCleared();
+      assert.match(results, /已填写/);
+      assert.deepEqual((await b.read()).slice(0, 3), ['', '尚未预览', 0]);
+      assert.deepEqual((await a.read()).slice(0, 3), ['', '', 0]);
+      assert.doesNotMatch(await frame.locator('#thread').innerText(), /尚未预览/);
+      console.log(
+        'PASS packaged transfer with separate approval of both processes and exact local label review before one verified write. No copy of the label in chat or PET.',
+      );
+      return;
+    }
+    await screen.getByText('整屏实况', { exact: true }).waitFor();
+    await screen.locator('video').waitFor();
+    const pet = app
+      .context()
+      .pages()
+      .find(w => w.url().endsWith('#desktop-pet'));
+    assert.ok(pet);
+    const stream = await screen
+      .locator('video')
+      .evaluate(v => [v.videoWidth, v.videoHeight, v.srcObject.getAudioTracks().length]);
+    const mon = await a.monitor();
+    assert.equal(stream[2], 0);
+    assert.ok(stream[0] && Math.abs(stream[0] / stream[1] - mon.width / mon.height) < 0.01);
+    await pet.locator('.petMessage').filter({ hasText: '已核实 1 步' }).waitFor({ timeout: 60000 });
+    await button(pet, '接管').click();
+    await button(bar, '继续').waitFor();
+    await sleep(450);
+    assert.deepEqual((await a.read()).slice(0, 3), ['早安记录', '', 0]);
+    assert.deepEqual((await b.read()).slice(0, 3), ['', '', 0]);
+    if (flag('other-space')) {
+      await button(frame, '菜单').click();
+      await button(frame.locator('#sheet'), '新对话').click();
+      await frame.getByPlaceholder('输入一个对话名称').fill('单独的笔记');
+      await button(frame.locator('#sheet'), '新建').click();
+      await bar.waitFor({ state: 'hidden' });
+      await videoCleared();
+      await button(pet, '交还并继续').click();
+      await pet.locator('.petMessage').filter({ hasText: '其他对话' }).waitFor();
+      await pet.locator('.petMessage').click();
+      await frame
+        .locator('#thread')
+        .getByText(/早安记录/)
+        .first()
+        .waitFor();
+      console.log('PASS PET switch conversation, cross-space handback, return to originating chat');
+    } else await button(pet, '交还并继续').click();
+    const results = await checkedSteps();
+    await videoCleared();
+    assert.match(results, /已填写[\s\S]*已填写[\s\S]*已点击/);
+    assert.deepEqual((await a.read()).slice(0, 3), ['早安记录', '', 1]);
+    assert.deepEqual((await b.read()).slice(0, 3), ['午后记录', '', 0]);
+    assert.ok(await pet.locator('.petControl').isHidden());
+    console.log(
+      'PASS packaged app, two confirmations before any input, entire monitor',
+      stream,
+      'PET pause and hand back, three validated effects across two external processes A → B → A',
+    );
+  } finally {
+    for (const w of windows) await w.close();
+  }
+}
+async function screenStop() {
+  const { probe } = await import('./computer-use/probe.mjs');
+  const win = await probe('Notes ' + Date.now().toString(36), 'NotesProbe');
+  const screen = frame.locator('#screen');
+  try {
+    if (!flag('rescue')) {
+      await button(frame, '菜单').click();
+      await frame.locator('#sheet').getByText('显示桌面 PET', { exact: true }).click();
+    }
+    await send(
+      '@computer-use 使用整屏实况，在窗口「' +
+        win.name +
+        '」的标题框中填写「晨光」，然后点击「预览」，再点击「下一页」。',
+    );
+    const card = frame.locator('.workCard').last();
+    await card.waitFor({ timeout: 65000 });
+    assert.match(await card.innerText(), /整块屏幕/);
+    await button(card, '确认执行').click();
+    const bar = frame.locator('#operation');
+    await bar.locator('.opCandidate').waitFor({ timeout: 20000 });
+    assert.match(await bar.innerText(), /NotesProbe/);
+    const find = () =>
+      app
+        .context()
+        .pages()
+        .find(p => p.url().endsWith('#desktop-pet'));
+    for (let i = 0; i < 50 && !find(); i++) await sleep(90);
+    const pet = find();
+    assert.ok(pet);
+    await button(pet, '停止操作').waitFor();
+    assert.equal(await pet.locator('html').evaluate(el => el.classList.contains('rescue')), flag('rescue'));
+    assert.ok(await screen.isHidden());
+    await button(bar, '允许此窗口和整屏实况').click();
+    await button(pet, '接管').waitFor();
+    await button(pet, '接管').click();
+    await button(pet, '交还并继续').waitFor();
+    await verifyHitTest(pet, ['#avatar', '.petPause', '.petStop']);
+    await button(bar, '继续').waitFor();
+    await screen.getByText('整屏实况', { exact: true }).waitFor();
+    await screen.locator('video').waitFor();
+    const dimensions = await screen
+      .locator('video')
+      .evaluate(v => [v.videoWidth, v.videoHeight, v.srcObject.getAudioTracks().length]);
+    const mon = await win.monitor();
+    assert.equal(dimensions[2], 0);
+    assert.ok(dimensions[0] && Math.abs(dimensions[0] / dimensions[1] - mon.width / mon.height) < 0.01);
+    const initial = await win.read();
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .find(w => w.webContents.getURL().includes('/renderer/index.html'))
+        .minimize(),
+    );
+    await sleep(450);
+    assert.deepEqual(await win.read(), initial);
+    await button(pet, '停止操作').click();
+    await button(pet, '停止操作')
+      .waitFor({ state: 'hidden', timeout: 10000 })
+      .catch(() => {});
+    await sleep(400);
+    if (flag('rescue')) {
+      assert.ok(!find());
+      await app.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows()
+          .find(w => w.webContents.getURL().includes('/renderer/index.html'))
+          .restore(),
+      );
+    } else {
+      assert.ok(await pet.locator('.petControl').isHidden());
+      await pet.locator('#profile').click();
+    }
+    await videoCleared();
+    assert.match(await settled(), /停/);
+    assert.deepEqual(await win.read(), initial);
+    console.log(
+      'PASS whole screen, no sound',
+      dimensions,
+      'PET pause, minimized emergency stop, no deferred actions',
+      flag('rescue') ? 'automatic stop panel' : 'optional pet',
+    );
+  } finally {
+    await win.close();
+  }
+}
+async function checkWebSize(pageBox, w) {
+  for (let i = 0; i < 80; i++) {
+    if (await pageBox.locator('video').evaluate((v, width) => v.videoWidth === width && v.readyState >= 2, w))
+      return;
+    await sleep(110);
+  }
+  const status = await pageBox.evaluate(box => {
+    const media = box.querySelector('video'),
+      canvas = box.querySelector('canvas');
+    return [
+      media.videoWidth,
+      media.videoHeight,
+      media.readyState,
+      canvas.width,
+      canvas.height,
+      box.dataset.frames,
+    ];
+  });
+  throw Error('Could not display retained viewport at ' + w + ' ' + JSON.stringify(status));
+}
+async function localWeb() {
+  const file = join(profile, '响应式排版.html');
+  const doc =
+    '<!doctype html><title>仅供本机查看</title><style>body{margin:0;font:22px "Microsoft Yahei";color:#e5ece4;background:#0c362f}main{padding:9%}p{margin:0;line-height:2;min-height:100vh}h1{font-size:2em} @media(max-width:450px){body{font-size:17px;background:#29304c}}</style><main><h1>山茶花的花期</h1><p>山茶在冬春两季开花。</p><p>开花时适当增加日照。</p></main>';
+  await writeFile(file, doc);
+  const sheet = frame.locator('#sheet');
+  await app.evaluate(({ dialog }, path) => {
+    const original = dialog.showOpenDialog;
+    dialog.showOpenDialog = async (owner, options) => {
+      dialog.showOpenDialog = original;
+      if (!(options || owner).filters[0].extensions.includes('html')) throw Error('unrelated picker');
+      return { canceled: false, filePaths: [path] };
+    };
+  }, file);
+  const box = frame.locator('#screen');
+  const context = frame.locator('#context');
+  const area = frame.locator('#text');
+  const count = await frame.locator('#thread .msg').count();
+  await frame.locator('#plus').click();
+  await sheet.getByText('预览本机网页', { exact: true }).click();
+  await box.getByText('响应式排版.html', { exact: true }).waitFor({ timeout: 12000 });
+  assert.equal(await box.locator('.webTabs').count(), 0);
+  await checkWebSize(box, 1050);
+  await shoot('html-wide');
+  await button(box, '手机宽度').click();
+  await checkWebSize(box, 390);
+  await shoot('html-mobile');
+  await button(box, '引用文字').click();
+  const picture = box.locator('.picture');
+  const r = await picture.boundingBox();
+  await picture.click({ position: { x: r.width * 0.32, y: r.height * 0.48 } });
+  for (let i = 0; i < 25 && !(await area.inputValue()); i++) await sleep(100);
+  assert.match(await area.inputValue(), /山茶在冬春两季开花/);
+  await shoot('html-selection');
+  assert.ok(!(await frame.locator('#welcome').isVisible()));
+  await area.fill('');
+  await button(box, '引用文字').click();
+  await page.mouse.move(r.x + r.width * 0.03, r.y + r.height * 0.02);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width * 0.93, r.y + r.height * 0.5, { steps: 8 });
+  await box.locator('.quoteBox').waitFor();
+  await page.mouse.up();
+  for (let i = 0; i < 25 && !(await area.inputValue()); i++) await sleep(100);
+  assert.match(await area.inputValue(), /山茶花的花期.*冬春/);
+  await button(box, '页内查找').click();
+  await box.locator('.locateText').fill('适当增加日照');
+  await box.locator('.locateText').press('Enter');
+  await box.locator('.videoPointer').waitFor();
+  await shoot('html-search');
+  console.log('PASS page find and multi-line region to draft');
+  await button(context, '收起网页').click();
+  await videoCleared();
+  await button(context, '本机网页').click();
+  await checkWebSize(box, 390);
+  await button(box, '关闭保留的网页').click();
+  await videoCleared();
+  assert.equal(await frame.locator('#thread .msg').count(), count);
+  assert.equal(await readFile(file, 'utf8'), doc);
+  await area.fill('');
+  console.log(
+    'PASS packaged local HTML picker, mobile CSS, draft selection, no task or edits, reopen and close',
+  );
+}
+async function retainedWeb() {
+  const pageBox = frame.locator('#screen');
+  const context = frame.locator('#context');
+  const area = frame.locator('#text');
+  await send(
+    '@browser-use 打开 https://docs.python.org/3.13/library/math.html ，页内查找「Mathematical functions」，引用页面上一句原文并说明模块用途。',
+  );
+  const confirm = () => button(frame.locator('.workCard').last(), '确认执行');
+  await confirm().waitFor({ timeout: 65000 });
+  await confirm().click();
+  const results = await checkedSteps();
+  assert.match(results, /Mathematical functions/);
+  await videoCleared();
+  await button(context, '继续浏览').click();
+  const tabs = pageBox.locator('.webTabs');
+  await tabs.waitFor();
+  assert.match(await tabs.getAttribute('title'), /docs.python.org/);
+  await checkWebSize(pageBox, 1050);
+  await shoot('retained-wide');
+  await button(pageBox, '手机宽度').click();
+  await checkWebSize(pageBox, 390);
+  await shoot('retained-phone');
+  await button(pageBox, '桌面宽度').click();
+  await checkWebSize(pageBox, 1050);
+  await button(pageBox, '引用文字').click();
+  const picture = pageBox.locator('.picture');
+  const r = await picture.boundingBox();
+  for (const y of [0.23, 0.32, 0.27, 0.35, 0.45, 0.37, 0.48, 0.65, 0.75, 0.12, 0.07]) {
+    await picture.click({ position: { x: r.width * 0.4, y: r.height * y } });
+    await sleep(180);
+    if (await area.inputValue()) break;
+  }
+  assert.match(await area.inputValue(), /关于当前网页的「.+」/);
+  await shoot('retained-quote');
+  await area.fill('');
+  await button(context, '收起网页').click();
+  await videoCleared();
+  await send('在当前网页滚动到页底，然后页内查找「Mathematical functions」，引用原文。');
+  await confirm().waitFor({ timeout: 24000 });
+  assert.match(await frame.locator('.workCard').last().innerText(), /继续使用已保留.*docs.python.org/s);
+  await confirm().click();
+  const receipts = await checkedSteps();
+  assert.match(receipts, /滚动位置|已滚动到/);
+  assert.match(receipts, /Mathematical functions/);
+  await button(context, '关闭保留的网页').click();
+  await button(context, '继续浏览').waitFor({ state: 'hidden' });
+  await videoCleared();
+  console.log(
+    'PASS retained isolated page, mobile and back, point-to-quote draft, fresh approval, real second task and close',
+  );
+}
 async function duplexWindow() {
   const { probe } = await import('./computer-use/probe.mjs');
   const win = await probe();
@@ -1398,6 +1981,24 @@ async function duplexWeb() {
     assert.match(await settled(), /已停止.*0 步/);
     console.log('PASS Escape closes the browser stream without dispatching a search');
     return;
+  }
+  if (flag('manual-web')) {
+    const screen = frame.locator('#screen');
+    await button(screen, '手机宽度').click();
+    await checkWebSize(screen, 390);
+    await shoot('paused-web-mobile');
+    await button(screen, '桌面宽度').click();
+    await checkWebSize(screen, 1050);
+    await button(screen, '页内查找').click();
+    await screen.locator('.locateText').fill('Python');
+    await screen.locator('.locateText').press('Enter');
+    await screen.locator('.videoPointer').waitFor();
+    await button(screen, '手机宽度').waitFor();
+    assert.equal(await screen.locator('.webTabs').count(), 0);
+    await resume.waitFor();
+    console.log(
+      'PASS manual read, viewport and find on the paused page without navigation or a model decision',
+    );
   }
   await liveBar.locator('.opInfo').click();
   const info = frame.locator('.opView');
@@ -1969,12 +2570,15 @@ try {
       console.log('PASS @ picker, reset keeps project bindings');
     }
     if (flag('mobile')) await mobileSetup();
+    if (flag('desktop-pet')) await desktopPet();
+    if (flag('local-html')) await localWeb();
     if (flag('pet')) await pet();
     if (flag('image')) await vision();
     if (
       live &&
       !flag('skills') &&
       !flag('image') &&
+      !flag('desktop-pet') &&
       !flag('pet') &&
       !flag('chief') &&
       !flag('sessions') &&
@@ -1985,6 +2589,9 @@ try {
       else if (flag('multi')) await multi();
       else if (flag('work')) await revision();
       else if (flag('browse')) await readWeb();
+      else if (flag('screen-stop')) await screenStop();
+      else if (flag('screen-route')) await desktopRoute();
+      else if (flag('web-desk')) await retainedWeb();
       else if (flag('direct-window')) await duplexWindow();
       else if (flag('duplex')) await duplexWeb();
       else if (flag('explore')) await exploreWeb();

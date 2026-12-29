@@ -88,7 +88,7 @@ export async function toolchain(version, input = source) {
         '/reference:System.Drawing.dll',
         ...references.map(f => '/reference:' + f),
         input,
-        ...(input === source ? [join(dirname(source), 'Office.cs')] : []),
+        ...(input === source ? ['Office.cs', 'Screen.cs'].map(file => join(dirname(source), file)) : []),
       ],
     };
   }
@@ -336,7 +336,16 @@ export class Native {
     mode,
     signal,
     progress,
-    { title, confirm, readText = false, names = [], original, written = [] } = {},
+    {
+      title,
+      confirm,
+      desktop = false,
+      readText = false,
+      matchLabel,
+      names = [],
+      original,
+      written = [],
+    } = {},
   ) {
     ensure(mode === 'notepad' || mode === 'window', '只支持新建记事本或用户指定的本地窗口。');
     signal.throwIfAborted();
@@ -361,7 +370,7 @@ export class Native {
       ensure(line !== 'UNCHANGED', '按钮已调用一次，但没有观察到界面变化。请核对窗口，未重复点击。');
       const [tag, ...rows] = line.split('|');
       let body;
-      if (readText && rows.at(-1)?.startsWith('text:')) {
+      if ((readText || matchLabel) && rows.at(-1)?.startsWith('text:')) {
         body = Buffer.from(rows.pop().slice(5), 'base64')
           .toString('utf8')
           .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
@@ -371,13 +380,7 @@ export class Native {
       ensure(tag === 'READY' && rows.length <= 24, message);
       const choices = rows.map(row => {
         const [kind, name] = row.split(':');
-        ensure(
-          (mode === 'notepad'
-            ? kind === 'write'
-            : namedControls.has(kind) || ['fill', 'click', 'check', 'uncheck', 'select'].includes(kind)) &&
-            name,
-          message,
-        );
+        ensure((mode === 'notepad' ? kind === 'write' : namedControls.has(kind)) && name, message);
         return { kind, label: decode(name) };
       });
       view = { choices, ...(body ? { body } : {}) };
@@ -410,7 +413,15 @@ export class Native {
         signal.throwIfAborted();
         ensure(!written.length || (original && written.length <= 12), fail);
         const checks = written.map(({ label, value }) => 'EXPECT:' + encode(label) + ':' + encode(value));
-        pipe.write(['ALLOW', ...(readText ? ['TEXT'] : []), ...targets(names), ...checks].join('|'));
+        pipe.write(
+          [
+            'ALLOW',
+            ...(desktop === true ? ['DESKTOP'] : []),
+            ...(matchLabel ? ['MATCH:' + encode(matchLabel)] : readText ? ['TEXT'] : []),
+            ...targets(names),
+            ...checks,
+          ].join('|'),
+        );
         await receive(
           12000,
           written.length
@@ -424,6 +435,14 @@ export class Native {
       return {
         frame: pipe.frame,
         binding,
+        async activate() {
+          signal.throwIfAborted();
+          ensure(mode === 'window' && desktop === true, fail);
+          pipe.write('ACTIVATE');
+          const result = await pipe.read(4500, fail);
+          ensure(['FOREGROUND', 'VISIBLE', 'BACKGROUND'].includes(result), fail);
+          return result;
+        },
         live: mode === 'window',
         async observe(_goal, refresh, requested = names) {
           if (refresh && mode === 'window') {
@@ -455,6 +474,7 @@ export class Native {
               (choice.kind === 'scrollTop' ? '顶部' : '底部') +
               '并核对位置。'
             );
+          if (choice.kind === 'combo') return '已选择「' + choice.label + '」，核对了下拉框当前选项。';
           if (choice.kind === 'item') return '已核对列表选中项「' + choice.label + '」。';
           if (choice.kind === 'openNode' || choice.kind === 'closeNode')
             return (

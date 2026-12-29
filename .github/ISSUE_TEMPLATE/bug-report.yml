@@ -19,7 +19,7 @@ body:
         - 电脑操控
         - 网页操作
         - 插件和 MCP
-        - 外观和迷你界面
+        - 外观、迷你界面和桌面 PET
         - 其他
     validations:
       required: true

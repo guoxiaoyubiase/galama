@@ -13,7 +13,7 @@ const done = { action: 'done', option: 0, value: '' };
 const reply = p => ({ output: JSON.stringify(p) });
 const changes = '在正文输入「周报」。';
 
-async function rig(t, { target = 'window', effect, frame, goal, status } = {}) {
+async function rig(t, { target = 'window', effect, frame, goal, status, browse } = {}) {
   const parent = await realpath(tmpdir());
   const tmp = await mkdtemp(join(parent, 'galama-duplex-'));
   const calls = [],
@@ -33,6 +33,8 @@ async function rig(t, { target = 'window', effect, frame, goal, status } = {}) {
     opened++;
     return {
       frame,
+      browse,
+      descriptor: () => ({ mobile: false }),
       observe(goal, refresh) {
         views.push({ goal, refresh });
         return { body: status, choices: actions.filter(row => !ops.some(x => x.label === row.label)) };
@@ -88,6 +90,49 @@ async function rig(t, { target = 'window', effect, frame, goal, status } = {}) {
   assert.equal(calls.length, 1, job().note);
   return { app, space, id, job, calls, ops, views, state, control, replace, closed: () => disposed };
 }
+
+test('paused manual inspection is bound to an idle lease, never an extra browser step', async t => {
+  const pending = Promise.withResolvers(),
+    input = [];
+  const { control, state, calls, views, ops } = await rig(t, {
+    target: 'browser',
+    goal: '阅读网页，摘录原文',
+    browse: (...args) => {
+      input.push(args);
+      return args[0] === 'quote' ? '摘录' : pending.promise;
+    },
+  });
+  const manual = (op, value) => control('browse', { op, value });
+  assert.equal(state().manual, undefined);
+  await assert.rejects(manual('quote', [0.2, 0.3]));
+  await control('pause');
+  await tick();
+  assert.deepEqual(state().manual, { mobile: false });
+  const rev = state().revision;
+  for (const op of ['tab', 'follow', 'reload', 'back', 'renew', 'use'])
+    await assert.rejects(manual(op, 'next'));
+  assert.equal(await manual('quote', [0.2, 0.3]), '摘录');
+  assert.equal(state().revision, rev);
+  const moving = manual('scroll', '下一屏');
+  await assert.rejects(control('resume'));
+  await assert.rejects(manual('quote', [0, 0]));
+  pending.resolve();
+  await moving;
+  assert.deepEqual(input, [
+    ['quote', [0.2, 0.3], true],
+    ['scroll', '下一屏', true],
+  ]);
+  await assert.rejects(control('resume', { revision: rev }));
+  assert.equal(state().count, 0);
+  assert.equal(calls.length, 1);
+  await control('resume');
+  await tick();
+  assert.equal(views.at(-1).refresh, true);
+  assert.equal(state().manual, undefined);
+  assert.equal(ops.length, 0);
+  await control('stop');
+  await tick();
+});
 
 test('pause aborts pending reasoning, resume re-observes, late old completion is inert', async t => {
   const { control, state, calls, views, ops, closed, job } = await rig(t);
@@ -262,6 +307,13 @@ test('preview requires a live job and foreground conversation and drops delayed 
   assert.ok(preview.token && preview.id === job().id);
   assert.equal(app.snapshot(other).preview, undefined);
   assert.equal(app.snapshot(space, 90, true).preview, undefined);
+  const small = app.snapshot(other, 90, true);
+  assert.equal(small.preview, undefined);
+  assert.equal(small.control.space, space);
+  assert.equal(small.control.id, job().id);
+  for (const k of ['goal', 'candidate', 'lastAction', 'manual', 'onWindow', 'help'])
+    assert.ok(!(k in small.control));
+  assert.equal(app.snapshot(other).control, undefined);
   for (const extra of [{ space: other }, { token: 'old' }, { id: 'mismatch' }])
     assert.deepEqual(await frame(extra), { hidden: true });
   assert.equal(pending.length, 0);

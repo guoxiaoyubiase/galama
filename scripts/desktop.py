@@ -19,7 +19,7 @@ import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 
@@ -60,7 +60,7 @@ def desktop_files(launcher=None):
     if launcher:
         command.extend([sha(launcher.read_bytes()), PATCHED_CLI])
     modules = subprocess.check_output(command, cwd=ROOT)
-    entries = {}
+    entries = {"out/preload/galama-pet.cjs": (DESK / "preload" / "pet.cjs").read_bytes()}
     for line in modules.splitlines():
         name, data = line.split(b" ", 1)
         entries[name.decode("ascii")] = base64.b64decode(data, validate=True)

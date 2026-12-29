@@ -1086,3 +1086,34 @@ test('built-in selection is local to a conversation, sticky across turns and nev
   await app.act({ action: 'reset' });
   assert.equal(app.snapshot().tools.active, 'computer-use');
 });
+
+test('PET refresh omits personal context, can clear the shared quote and cancel only the current in-flight reply', async t => {
+  const { app, db, space } = await fixture(t);
+  db.pref('settings', { ...db.settings(), instructions: '个人偏好不传到迷你界面' });
+  const other = db.space('其他');
+  db.pref('current', space);
+  const n = db.say(space, 'assistant', '可以引用');
+  await app.act({ action: 'reference', space, message: n });
+  const compact = () => app.snapshot(space, 90, true);
+  assert.equal(compact().reference.message, n);
+  await app.act({ action: 'reference', space });
+  assert.equal(compact().reference, undefined);
+  const reply = db.create(space, 'turn', '新消息', 'routing', { n });
+  const job = db.create(space, 'computer', '窗口', 'running', {
+    approved: true,
+    goal: '任务原文',
+    approval: '审批参数',
+  });
+  const external = db.create(other, 'turn', '新消息', 'routing', { n });
+  const current = compact();
+  assert.doesNotMatch(JSON.stringify(current), /个人偏好不传到迷你界面|任务原文|审批参数/);
+  for (const field of ['projects', 'home', 'memories', 'messages', 'spaces', 'lines', 'files'])
+    assert.ok(!(field in current));
+  for (const value of [external, job, { ...reply, rev: reply.rev + 1 }]) {
+    await assert.rejects(app.act({ action: 'stopReply', id: value.id, rev: value.rev }), /回复已结束或切换/);
+  }
+  await app.act({ action: 'stopReply', id: reply.id, rev: reply.rev });
+  assert.equal(db.job(reply.id).state, 'stopped');
+  assert.equal(db.job(job.id).state, 'running');
+  assert.equal(db.job(external.id).state, 'routing');
+});

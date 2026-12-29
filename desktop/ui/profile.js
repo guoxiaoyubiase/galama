@@ -6,7 +6,7 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
   if (!state) return;
   const s = state.settings;
   document.documentElement.dataset.theme =
-    s.theme === 'system' ? bridge.theme || (theme.matches ? 'dark' : 'light') : s.theme;
+    s.theme === 'system' ? bridge.theme || state.hostTheme || (theme.matches ? 'dark' : 'light') : s.theme;
   const all = state.jobs.filter(j => j.kind !== 'turn');
   const work = all.filter(ongoing),
     need = all.filter(needed),
@@ -40,7 +40,7 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
           : Date.now() < poseUntil
             ? 'success'
             : ['pet', 'pet', 'wave', 'pet', 'glm'][activePose % 5];
-  if (location.hash !== '#mini') {
+  if (!document.documentElement.classList.contains('mini')) {
     showArt($('avatar'), pose);
     showArt($('portrait'), pose);
   }

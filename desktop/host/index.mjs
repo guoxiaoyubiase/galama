@@ -55,10 +55,39 @@ function refresh() {
     "SELECT 1 FROM jobs WHERE kind!='turn' AND (state IN ('waiting','attention','interrupted') OR (kind='session' AND state='scheduled' AND json_extract(payload,'$.blocked')=1)) LIMIT 1",
   );
   const unread = !!db.get('SELECT 1 FROM unread LIMIT 1');
-  rpc.event('update', { busy, unread: unread || waiting, mini: db.settings().mini });
+  const { mini, desktopPet } = db.settings();
+  const operation = agent.control?.snapshot();
+  rpc.event('update', {
+    busy,
+    unread: unread || waiting,
+    mini,
+    desktopPet,
+    petPosition: desktopPet ? db.pref('pet.position') : undefined,
+    operator: operation && { token: operation.token, desktop: operation.desktop === true },
+  });
 }
-function inform(space) {
-  if (!agent.runtime.reading() || agent.db.pref('current') !== space) rpc.event('notify', space);
+function inform(space, id) {
+  const { db } = agent;
+  if (agent.runtime.reading() && db.pref('current') === space) return;
+  const job = id && db.get('SELECT kind,state FROM jobs WHERE id=? AND space=?', id, space);
+  let type, detail;
+  if (job?.kind === 'turn') {
+    const row = db.get(
+      "SELECT n FROM messages WHERE job=? AND space=? AND role='assistant' ORDER BY n DESC LIMIT 1",
+      id,
+      space,
+    );
+    if (row) detail = { space, message: row.n };
+    type = 'reply';
+  } else if (job) {
+    detail = id;
+    type = ['waiting', 'attention', 'interrupted'].includes(job.state)
+      ? 'decision'
+      : job.kind === 'reminder' && job.state === 'done'
+        ? 'reminder'
+        : 'result';
+  }
+  rpc.event('notify', { space, detail, type });
 }
 function cancelPick() {
   clearTimeout(pickTimer);
@@ -179,6 +208,22 @@ const rpc = channel(data => port.postMessage(data), {
   start,
   act,
   browserVisibility,
+  petPosition({ x, y, id, u, v }) {
+    ensure(
+      [x, y].every(n => Number.isSafeInteger(n) && Math.abs(n) < 100000),
+      '位置无效。',
+    );
+    const relative = Number.isSafeInteger(id) && [u, v].every(n => Number.isFinite(n) && n >= 0 && n <= 1);
+    agent.db.pref('pet.position', { x, y, ...(relative ? { id, u, v } : {}) });
+  },
+  stopControl(token) {
+    const active = agent.control?.snapshot();
+    ensure(active && active.token === token, '这次操作已经结束。');
+    const job = agent.db.job(active.id);
+    ensure(job.kind === 'computer' && job.state === 'running', '这次操作已经结束。');
+    agent.stop(job);
+    agent.signal();
+  },
   checkAutomation: () => native.check(),
   async send({ input, file }) {
     if (file) attachments.set(input.attachment, { space: input.space, file });

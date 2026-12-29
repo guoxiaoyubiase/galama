@@ -1,10 +1,21 @@
-# Galama 0.6.1 验收与复测
+# Galama 0.7.0 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-## 0.6.1 验收记录
+## 0.7.0 验收记录
+
+- 264 项 Node 回归、4 项文档验证、.NET 3.5 和 4.x 的 Office 与 UIA 实测、0.3.0 迁移后重启、真实 CLI 对本机测试端点的三个推理等级、自检 9 项、ASAR 和 ZIP 完整性、18 个二进制文件的针对性静态检查均通过。
+
+- 在打包后的桌面端开启桌面 PET，再最小化 ZCode。核对透明窗体、最前显示、三种尺寸、主题、右键菜单、可选惯性和打字时的系统窗口区域。Win32 检查透明空白处不占用点击区域，形象、编辑框和控件可点。窗口拖动使用合成鼠标样本，显示器负坐标、上下排列、混合缩放、旋转、拔出和重接使用模拟拓扑。没有实体双屏结论。
+- 真实 6-luna 处理桌宠发来的文字和一次性浇花提醒。主界面引用和草稿与桌宠同步，能从桌宠撤掉引用。倒计时、待办列表和主对话的提醒管理对应同一任务。操作中可切换到另一条对话，用桌宠交还，再点进度气泡返回原对话。关闭桌宠时整屏任务仍有临时停止条。退出时检查没有新增普通 ZCode 会话记录。
+- 单独打开两个 WinForms 进程，完整核对程序、窗口和许可。真实 6-luna 按 A → B → A 执行，先填写 A 的标题，暂停后核对 B 仍为空，继续后填写 B 的标题并返回 A 点击预览。全程三条回执。2560 × 1600 屏幕得到 1600 × 1000 无声实况。另行检查光标、隐藏窗口和停止。整屏场景关闭截图存档。
+- 传递单行状态时，先核对两个应用，再确认原文，目标程序独立验证回读。确认后更改原文、确认期间手动填入内容、预先已有内容、同前缀两条文字都未发生写入。结果、进度和桌宠均不含复制的完整原文。
+- 使用公开 Python 文档，核对隔离标签页保留、手动查找、桌面和手机宽度切换、选取文字、重新批准同页任务和最终关闭。实际网页暂停期间可切换尺寸和检索，交还后按新要求搜索。旧标签授权与旧引文不会用于新一轮。离线测试打开自行生成的 HTML，验证页面脚本与外部资源受限，拖选引文只改草稿。测试在多个比例下反复切换尺寸并检查实际帧。
+- 复核未集成 Galama 的相同 ZCode 底包时，同样可见 `zcode:settings-changed` 的 MaxListenersExceededWarning。保留诊断，没有调大监听上限来隐藏提示。
+
+## 0.6.1 历史记录
 
 - 242 项 Node 测试通过，无跳过。另有 9 项桌面自检和 18 个二进制文件的目标导入检查。已核对 ASAR 资源摘要和整包 ZIP 的 CRC。还验证了 4 项文档检查、.NET 3.5 和 4 的 Office 回读及 0.3.0 数据库升级与重启。覆盖首步前空记录、缺失回执、旧版中断、目标窗口被换、过期审批、重复交接和重置后到达的编辑事件。
 - 实际 ZCode CLI 和 gpt-6-luna 先在隔离的项目副本里写入第一份文件。分别在写入期间暂停、关闭宿主、通过任务操作交接、在会话中交接、重启后用文字要求从草稿继续。每次都核对未发布草稿、两个输出文件和独立复核结果，并确认原项目没有出现输出文件。会话交接还验证了用户补充的末行和单次审批。
@@ -96,9 +107,14 @@ node test/desktop.startup.mjs
 node test/interaction.mjs
 node test/computer-use/native.mjs
 node test/computer-use/selection.mjs
+node test/computer-use/controls.mjs
+node test/computer-use/desktop.mjs --transfer
+node test/computer-use/desktop.mjs --frames
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.6.1-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.7.0-x64').Path
 node test/provider.mjs
+node test/zcode.accept.mjs --wide --shortcut --desktop-pet
+node test/zcode.accept.mjs --wide --shortcut --local-html
 node test/zcode.accept.mjs --catalog --onboarding --register --feedback --portrait --wide --shortcut
 node test/zcode.accept.mjs --catalog --extensions --toggle --wide --shortcut
 node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --portrait --recovery --wide --shortcut
@@ -111,6 +127,8 @@ node test/zcode.accept.mjs --history --materials --native --policy --pairing --c
 git worktree add --detach ..\galama-03 v0.3.0
 node test/upgrade.mjs ..\galama-03
 ```
+
+用独立 Electron 44 运行 `electron.exe test/computer-use/local.mjs`。添加 `--repeat --force-device-scale-factor=1.5` 可重复切换宽度。使用 `--frames` 的整屏测试会在内存检查实际屏幕的帧尺寸和鼠标位置，请提前收起私人信息，不会向模型发送画面。
 
 ### 在线验收
 
@@ -132,6 +150,14 @@ foreach ($scenario in 'pause','takeover','takeover-chat','shutdown','resume-chat
 node test/computer-use/window.mjs --live
 node test/computer-use/window.mjs --live --steer
 node test/computer-use/resume.mjs --live
+node test/computer-use/desktop.mjs --live
+node test/zcode.accept.mjs --live --wide --shortcut --desktop-pet --pet-plans
+node test/zcode.accept.mjs --live --wide --shortcut --screen-stop
+node test/zcode.accept.mjs --live --wide --shortcut --screen-stop --rescue
+node test/zcode.accept.mjs --live --wide --shortcut --screen-route --other-space
+node test/zcode.accept.mjs --live --wide --shortcut --screen-route --transfer
+node test/zcode.accept.mjs --live --wide --shortcut --web-desk
+node test/zcode.accept.mjs --live --wide --shortcut --duplex --manual-web
 node test/zcode.accept.mjs --live --direct-window --window-resume --policy --wide --shortcut
 node test/zcode.accept.mjs --live --direct-window --window-resume --resume-chat --policy --wide --shortcut
 node test/zcode.accept.mjs --live --direct-window --policy
@@ -156,7 +182,7 @@ node test/zcode.accept.mjs --live --work --shortcut --wide
 
 `--embedded` 需要在临时 ZCode 窗口逐次核对工具请求，确认目标是脚本输出的本机地址，且只操作全新的内置浏览器标签。请不要切换成自动批准。脚本比较三个入口的内容，在小狐娘内展开一次原生授权选项并收起，检查草稿仍在，随后等你逐次决定。打开网页后核对视频、可信点击次数、随机页码和任务结果。加上 `--decline` 可以只验证拒绝第一次请求并检查网页未打开。`--mcp` 会在临时配置允许一次专用测试工具。图片测试 `--image` 和 `conversation.live.mjs --live --assets` 需要明确同意将对应测试图片交给模型，未列入常规在线命令。
 
-运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，分别加 `--search`、`--resume`、`--tabs`、`--history`、`--explore` 检查站内搜索、从原地址继续、多标签对照、历史导航、跨文档逐页核对。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
+运行 `electron.exe test/computer-use/carry.mjs` 访问公开文档，单标签模式加 `--single`。运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，分别加 `--search`、`--resume`、`--tabs`、`--history`、`--explore` 检查站内搜索、从原地址继续、多标签对照、历史导航、跨文档逐页核对。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
 ## 验证边界
 

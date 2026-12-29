@@ -1,6 +1,6 @@
-// Windows 7 / .NET Framework 3.5+. No keyboard hook, input simulation,
-// whole-desktop capture or desktop-wide window enumeration. The manual picker binds
-// one control. A longer session binds one user-approved local window.
+// Windows 7 / .NET Framework 3.5+. No keyboard hook, input simulation or
+// desktop-wide enumeration. Each process binds one confirmed window. Only
+// an explicit initial DESKTOP grant enables the separate local monitor view.
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -21,6 +21,7 @@ internal sealed class ControlTarget
     private readonly string windowTitle, name, identifier, framework, app;
     private readonly string previous;
     private readonly string namedKind;
+    private readonly string initialChoice, choice;
     private readonly double scrollFrom;
     private readonly Stopwatch age = Stopwatch.StartNew();
     private bool used;
@@ -28,6 +29,10 @@ internal sealed class ControlTarget
 
     internal const string Sensitive = @"密码|密钥|口令|凭据|支付|转账|登录|验证[码身份]|安全中心|令牌|卡号|验证码|信用卡|命令行|终端|passw|passwd|pin\b|secret|api.?key|token|credential|sign.?in|log.?in|security|payment|authenticat|terminal|one.time|credit.?card|otp\b";
     internal const string DeniedApp = @"^(cmd|powershell(_ise)?|pwsh|conhost|windowsterminal|explorer|taskmgr|regedit|runas|consent|mmc|control|rundll32|credentialuibroker|mstsc|mshta|wscript|cscript|iexplore|firefox|msedge|chrome|brave|opera|vivaldi|zcode.*|codex|chatgpt|winlogon|logonui|systemsettings|securityhealth.*|msmpeng|msascui.*|keepass.*|1password.*|bitwarden.*|lastpass.*)$";
+    // Additional controls must be named by the user, and still have to
+    // represent display/navigation operations, never commits or settings.
+    private const string ViewButton = @"^(?:生成预览|显示.{1,20}|查看.{1,20}|预览.{1,20}|检索|查询|重新筛选|清除筛选|首[页张]|[尾末]页|前一项|后一项|上一项|下一项|重新计算|计算|统计|汇总|排序|按.{1,12}排序|刷新|重绘|查找全部|筛选结果|全选文本|first page|last page|view .{1,30}|show .{1,30}|calculate|sort|refresh|find all)$";
+    private const string ViewSetting = @"^(?:显示.{1,20}|隐藏.{1,20}|匹配.{1,20}|突出.{1,20}|自动折行|按.{1,12}排序|[升降]序排列|仅看.{1,20}|show .{1,30}|hide .{1,30}|match .{1,30})$";
     private const string Checks = @"^(区分大小写|匹配大小写|全字匹配|全词匹配|整词匹配|自动换行|显示行号|显示网格线|突出显示|match case|case sensitive|whole words( only)?|match whole word( only)?|word wrap|show line numbers|show gridlines|highlight all)$";
     private const string Radios = @"^(向上|向下|升序|降序|横向|纵向|up|down|ascending|descending|portrait|landscape)$";
     private const string Tabs = @"^(详情|详细信息|预览|概览|目录|结果|列表|表格|摘要|说明|统计|内容|文档|正文|常规|帮助|overview|summary|details|general|preview|results|list|table|contents|help|statistics)$";
@@ -91,6 +96,14 @@ internal sealed class ControlTarget
                 (requested=="scrollTop" ? scrollFrom>0.5 : scrollFrom<99.5));
             Kind=requested;
         }
+        else if (c.ControlType==ControlType.ComboBox && requested!=null && requested.StartsWith("combo:",StringComparison.Ordinal))
+        {
+            choice=requested.Substring(6);
+            initialChoice=Selected(item);
+            Require(choice.Length>0 && choice.Length<=36 && initialChoice!=choice);
+            Require(item.GetCurrentPattern(ExpandCollapsePattern.Pattern) is ExpandCollapsePattern);
+            Kind="combo";
+        }
         else if (c.ControlType == ControlType.Edit)
         {
             ValuePattern field = (ValuePattern)item.GetCurrentPattern(ValuePattern.Pattern);
@@ -104,7 +117,8 @@ internal sealed class ControlTarget
         }
         else if (c.ControlType == ControlType.CheckBox)
         {
-            Require(Regex.IsMatch(name, Checks, Options));
+            Require(Regex.IsMatch(name, Checks, Options) ||
+                ((requested=="check" || requested=="uncheck") && Regex.IsMatch(name, ViewSetting, Options)));
             ToggleState state = ((TogglePattern)item.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState;
             Require(state != ToggleState.Indeterminate);
             Kind = state == ToggleState.On ? "uncheck" : "check";
@@ -125,6 +139,7 @@ internal sealed class ControlTarget
         else if (c.ControlType == ControlType.TabItem || c.ControlType == ControlType.RadioButton)
         {
             Require((c.ControlType==ControlType.TabItem && requested=="tab") ||
+                (c.ControlType==ControlType.RadioButton && requested=="select" && Regex.IsMatch(name,ViewSetting,Options)) ||
                 Regex.IsMatch(name, c.ControlType == ControlType.TabItem ? Tabs : Radios, Options));
             SelectionItemPattern tab = (SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern);
             Require(!tab.Current.IsSelected);
@@ -132,13 +147,50 @@ internal sealed class ControlTarget
         }
         else
         {
-            Require(c.ControlType == ControlType.Button && Regex.IsMatch(name, Buttons, Options));
+            Require(c.ControlType == ControlType.Button && (Regex.IsMatch(name, Buttons, Options) ||
+                (requested=="click" && Regex.IsMatch(name, ViewButton, Options))));
             Require(item.GetCurrentPattern(InvokePattern.Pattern) is InvokePattern);
             Kind = "click";
         }
     }
 
-    internal string Label { get { return name; } }
+    // Only inspect the requested combo box; no choice list leaves the helper.
+    private static string Selected(AutomationElement item)
+    {
+        SelectionPattern pattern=(SelectionPattern)item.GetCurrentPattern(SelectionPattern.Pattern);
+        AutomationElement[] current=pattern.Current.GetSelection();
+        Require(current.Length<=1);
+        return current.Length==0 ? "" : current[0].Current.Name;
+    }
+    private void Choose()
+    {
+        ExpandCollapsePattern list=(ExpandCollapsePattern)element.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        bool restore=list.Current.ExpandCollapseState==ExpandCollapseState.Collapsed;
+        try {
+            if(restore)list.Expand();
+            Condition match=new AndCondition(
+                new PropertyCondition(AutomationElement.ControlTypeProperty,ControlType.ListItem),
+                new PropertyCondition(AutomationElement.NameProperty,choice));
+            AutomationElementCollection items=null;
+            for(int i=0;i<12;i++){
+                items=element.FindAll(TreeScope.Descendants,match);
+                if(items.Count>0)break;
+                Thread.Sleep(40);
+            }
+            Require(items!=null && items.Count==1 && items[0].Current.ProcessId==process &&
+                items[0].Current.IsEnabled && !items[0].Current.IsPassword &&
+                Selected(element)==initialChoice);
+            ((SelectionItemPattern)items[0].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+            for(int i=0;i<12 && Selected(element)!=choice;i++)Thread.Sleep(40);
+            Require(Selected(element)==choice);
+        }
+        finally {
+            if(restore && list.Current.ExpandCollapseState==ExpandCollapseState.Expanded)list.Collapse();
+        }
+        Require(Selected(element)==choice);
+    }
+
+    internal string Label { get { return Kind=="combo" ? name+" → "+choice : name; } }
     internal string OptionKey { get { return Kind=="scrollTop" || Kind=="scrollBottom" ? Kind+":"+name : name; } }
     internal bool Empty { get { return String.IsNullOrEmpty(previous); } }
     internal int Host { get { return window; } }
@@ -166,7 +218,7 @@ internal sealed class ControlTarget
         Require(current.Kind == Kind && current.process == process && current.started == started &&
             current.window == window && current.windowTitle == windowTitle && current.name == name &&
             current.identifier == identifier && current.framework == framework && current.app == app &&
-            current.previous == previous && current.runtime.Length == runtime.Length);
+            current.previous == previous && current.initialChoice==initialChoice && current.runtime.Length == runtime.Length);
         for (int i = 0; i < runtime.Length; i++) Require(runtime[i] == current.runtime[i]);
         if (kind == "fill")
         {
@@ -176,6 +228,7 @@ internal sealed class ControlTarget
             field.SetValue(body.Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Require(!element.Current.IsPassword && field.Current.Value.Replace("\r\n", "\n") == body);
         }
+        else if (kind=="combo") { Require(body==Label); Choose(); }
         else if (kind=="scrollTop" || kind=="scrollBottom")
         {
             Require(body==name && current.scrollFrom==scrollFrom);
@@ -249,12 +302,21 @@ internal sealed class WindowTarget
     private readonly Dictionary<string,bool> named=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
     private readonly StringBuilder visibleText=new StringBuilder();
     internal bool ReadText;
+    private string matchLabel;
+    internal void MatchLabel(string prefix)
+    {
+        Require(!ready && !ReadText && matchLabel==null && prefix.Length>=2 && prefix.Length<=48 &&
+            !Regex.IsMatch(prefix,Protected+"|"+ControlTarget.Sensitive+@"|[\x00-\x1f]",Options));
+        matchLabel=prefix;
+    }
+    internal Galama.DisplayPreview Display;
     internal void ClearTargets() { named.Clear(); }
     internal void AllowTarget(string kind, string label)
     {
-        Require((kind=="tab" || kind=="item" || kind=="openNode" || kind=="closeNode" || kind=="scrollTop" || kind=="scrollBottom") &&
+        Require((kind=="click" || kind=="check" || kind=="uncheck" || kind=="select" || kind=="fill" || kind=="combo" ||
+            kind=="tab" || kind=="item" || kind=="openNode" || kind=="closeNode" || kind=="scrollTop" || kind=="scrollBottom") &&
             label.Length>0 && label.Length<=80 && named.Count<12 &&
-            !Regex.IsMatch(label,Protected+"|"+ControlTarget.Sensitive+@"|[\x00-\x1f]",Options));
+            !Regex.IsMatch(label,Protected+"|"+ControlTarget.Sensitive+@"|删除|卸载|运行|执行|清空|清除全部|提交|授权|许可|付款|安装|同步|保存|购买|允许|设置默认|启动|\b(run|delete|save|submit|sync|install|remove|reset|allow)\b|[\x00-\x1f]",Options));
         named[kind+":"+label]=true;
     }
     private bool ready;
@@ -350,7 +412,15 @@ internal sealed class WindowTarget
                 // By default only compare a local fingerprint. A separate
                 // opt-in includes visible static labels, never edit values.
                 state.Append(c.Name.GetHashCode()).Append(';');
-                if (ReadText && c.Name.Trim().Length>0 && c.Name.Length<=420 &&
+                if (matchLabel!=null && c.Name.Trim().StartsWith(matchLabel,StringComparison.Ordinal))
+                {
+                    // The first duplicate cancels the entire operation. Do not
+                    // return other labels, edits, or a partially matched line.
+                    Require(visibleText.Length==0 && c.Name.Length<=160 &&
+                        !Regex.IsMatch(c.Name,Protected+"|"+ControlTarget.Sensitive+@"|[\x00-\x1f]",Options));
+                    visibleText.Append(c.Name.Trim());
+                }
+                else if (ReadText && c.Name.Trim().Length>0 && c.Name.Length<=420 &&
                     visibleText.Length+c.Name.Length<1800 &&
                     !Regex.IsMatch(c.Name,Protected+"|"+ControlTarget.Sensitive,Options))
                     visibleText.AppendLine(c.Name.Trim());
@@ -372,6 +442,24 @@ internal sealed class WindowTarget
                 }
             }
             string grant=null;
+            if(c.ControlType==ControlType.Button && named.ContainsKey("click:"+c.Name))grant="click";
+            if(c.ControlType==ControlType.RadioButton && named.ContainsKey("select:"+c.Name))grant="select";
+            if(c.ControlType==ControlType.CheckBox)
+            {
+                if(named.ContainsKey("check:"+c.Name))grant="check";
+                else if(named.ContainsKey("uncheck:"+c.Name))grant="uncheck";
+            }
+            if(c.ControlType==ControlType.Edit && (named.ContainsKey("fill:"+c.Name)||expected.ContainsKey(c.Name)))grant="fill";
+            if(c.ControlType==ControlType.ComboBox) {
+                string key="combo:"+c.Name+" → ";
+                foreach(string k in named.Keys) {
+                    if(!k.StartsWith(key,StringComparison.Ordinal))continue;
+                    Require(grant==null);
+                    grant="combo:"+k.Substring(key.Length);
+                    state.Append(c.Name).Append(':').Append(k).Append(';');
+                }
+                if(grant==null)continue;
+            }
             if(c.ControlType==ControlType.TabItem && named.ContainsKey("tab:"+c.Name))grant="tab";
             if(c.ControlType==ControlType.ListItem || c.ControlType==ControlType.TreeItem)
             {
@@ -400,7 +488,7 @@ internal sealed class WindowTarget
                     ((SelectionItemPattern)selection).Current.IsSelected)
                     visibleText.Append(grant=="item"?"已选中列表项 ":"当前标签页 ").AppendLine(c.Name);
             }
-            if (c.ControlType == ControlType.Edit && !Regex.IsMatch(c.Name, Fields, Options)) continue;
+            if (c.ControlType == ControlType.Edit && grant!="fill" && !Regex.IsMatch(c.Name, Fields, Options)) continue;
             ControlTarget candidate;
             try { candidate = new ControlTarget(el,grant); }
             catch (InvalidOperationException) { continue; }
@@ -447,7 +535,7 @@ internal sealed class WindowTarget
         StringBuilder line = new StringBuilder("READY");
         foreach (ControlTarget option in options)
             line.Append('|').Append(option.Kind).Append(':').Append(Desktop.Encode(option.Label));
-        if (ReadText && visibleText.Length>0) line.Append("|text:").Append(Desktop.Encode(visibleText.ToString()));
+        if ((ReadText || matchLabel!=null) && visibleText.Length>0) line.Append("|text:").Append(Desktop.Encode(visibleText.ToString()));
         ready = true;
         return line.ToString();
     }
@@ -650,8 +738,11 @@ internal sealed class WindowPreview
     private int previousWidth, previousHeight;
     private string previousPointer;
 
-    public WindowPreview(BoundWindow bound, BoundControl lastControl)
+    private readonly Galama.DisplayPreview display;
+    public WindowPreview(BoundWindow bound, BoundControl lastControl) : this(bound,lastControl,null) {}
+    public WindowPreview(BoundWindow bound, BoundControl lastControl, Galama.DisplayPreview monitor)
     {
+        display=monitor;
         source = bound;
         control = lastControl;
     }
@@ -659,18 +750,23 @@ internal sealed class WindowPreview
     // Use the physical client area before DPI conversion, not JPEG pixels.
     // Only a normalized point travels with the frame. The app, capture and
     // system mouse are never modified to display a pointer.
+    internal static string Marker(System.Windows.Rect bounds, int left, int top, int width, int height)
+    {
+        if (bounds.IsEmpty || bounds.Width<=0 || bounds.Height<=0) return "";
+        double x=(bounds.Left-left+Math.Min(bounds.Width*0.65,180))/width;
+        double y=(bounds.Top-top+Math.Min(bounds.Height*0.75,22))/height;
+        if (!(x>=0 && x<=1 && y>=0 && y<=1)) return "";
+        return String.Format(System.Globalization.CultureInfo.InvariantCulture,"{0:F5},{1:F5}",x,y);
+    }
+
     private string Pointer(IntPtr hwnd, Rect client)
     {
         try
         {
             System.Windows.Rect bounds = control();
             Point origin = new Point();
-            if (bounds.IsEmpty || bounds.Width<=0 || bounds.Height<=0 ||
-                !ClientToScreen(hwnd,ref origin)) return "";
-            double x = (bounds.Left-origin.X + Math.Min(bounds.Width*0.65, 180)) / client.Right;
-            double y = (bounds.Top-origin.Y + Math.Min(bounds.Height*0.75, 22)) / client.Bottom;
-            if (!(x>=0 && x<=1 && y>=0 && y<=1)) return "";
-            return String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F5},{1:F5}", x, y);
+            if (!ClientToScreen(hwnd,ref origin)) return "";
+            return Marker(bounds,origin.X,origin.Y,client.Right,client.Bottom);
         }
         catch (ElementNotAvailableException) { return ""; }
         catch (InvalidOperationException) { return ""; }
@@ -757,6 +853,10 @@ internal sealed class WindowPreview
         IntPtr hwnd = source();
         Rect box;
         if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetClientRect(hwnd, out box)) return "";
+        if(display!=null)
+            return display.Capture(hwnd,source,control,delegate(System.Drawing.Bitmap image,string pointer) {
+                return Scale(image,pointer,image.Width,image.Height,1600,1000);
+            });
         int width = box.Right, height = box.Bottom;
         if (width < 12 || height < 12 || (long)width * height > 16000000) return "";
         // WM_PRINT runs at the target application's DPI. A legacy window
@@ -789,21 +889,25 @@ internal sealed class WindowPreview
                 for (int y=0; y<height && !changed; y+=Math.Max(1,height/32))
                     changed = original.GetPixel(x,y).ToArgb() != first;
             if (!changed) return "";
-            string pointer = Pointer(hwnd, box);
-            double scale = Math.Min(1.0, Math.Min(1152.0 / width, 864.0 / height));
-            if (scale < 1 || original.Width!=width || original.Height!=height)
-            {
-                int w=Math.Max(1,(int)(width*scale)), h=Math.Max(1,(int)(height*scale));
-                using (var resized = new System.Drawing.Bitmap(w,h,original.PixelFormat))
-                {
-                    using(var g=System.Drawing.Graphics.FromImage(resized))
-                        g.DrawImage(original,new System.Drawing.Rectangle(0,0,w,h),0,0,width,height,
-                            System.Drawing.GraphicsUnit.Pixel);
-                    return EncodeFrame(resized, pointer);
-                }
-            }
-            return EncodeFrame(original, pointer);
+            return Scale(original,Pointer(hwnd,box),width,height,1152,864);
         }
+    }
+
+    private string Scale(System.Drawing.Bitmap original,string pointer,int width,int height,int maxWidth,int maxHeight)
+    {
+        double scale = Math.Min(1.0, Math.Min((double)maxWidth / width, (double)maxHeight / height));
+        if (scale < 1 || original.Width!=width || original.Height!=height)
+        {
+            int w=Math.Max(1,(int)(width*scale)), h=Math.Max(1,(int)(height*scale));
+            using (var resized = new System.Drawing.Bitmap(w,h,original.PixelFormat))
+            {
+                using(var g=System.Drawing.Graphics.FromImage(resized))
+                    g.DrawImage(original,new System.Drawing.Rectangle(0,0,w,h),0,0,width,height,
+                        System.Drawing.GraphicsUnit.Pixel);
+                return EncodeFrame(resized, pointer);
+            }
+        }
+        return EncodeFrame(original, pointer);
     }
 }
 
@@ -860,11 +964,13 @@ internal static class Desktop
     private static void SetTargets(WindowTarget window,string request,bool initial)
     {
         string[] grant=request.Split('|');
-        if(grant[0]!=(initial?"ALLOW":"OBSERVE") || grant.Length>14)throw new InvalidDataException();
+        if(grant[0]!=(initial?"ALLOW":"OBSERVE") || grant.Length>27)throw new InvalidDataException();
         window.ClearTargets();
         for(int i=1;i<grant.Length;i++)
         {
             if(initial && grant[i]=="TEXT")window.ReadText=true;
+            else if(initial && grant[i].StartsWith("MATCH:",StringComparison.Ordinal))window.MatchLabel(Decode(grant[i].Substring(6)));
+            else if(initial && grant[i]=="DESKTOP" && window.Display==null)window.Display=new Galama.DisplayPreview();
             else {
                 string[] name=grant[i].Split(':');
                 if(initial && name.Length==3 && name[0]=="EXPECT")
@@ -884,12 +990,17 @@ internal static class Desktop
         SetTargets(window,Console.ReadLine()??"",true);
         string status = window.Observe();
         // A confirmed window can still be loading its first controls.
-        WindowPreview preview = new WindowPreview(window.PreviewHandle, window.PointerBounds);
+        WindowPreview preview = new WindowPreview(window.PreviewHandle, window.PointerBounds,window.Display);
         Output(status);
         for (int step=0, scans=0;;)
         {
             string line = preview.Command();
             if (line == null) return;
+            if (line=="ACTIVATE" && window.Display!=null && ++scans<=48)
+            {
+                Output(window.Display.Present(window.PreviewHandle()));
+                continue;
+            }
             if ((line == "OBSERVE" || line.StartsWith("OBSERVE|",StringComparison.Ordinal)) && ++scans <= 48)
             {
                 SetTargets(window,line,false);
@@ -946,6 +1057,7 @@ internal static class Desktop
             if (args.Length == 1 && args[0] == "check")
                 return AutomationElement.NameProperty != null && ControlType.Edit != null ? 0 : 1;
             if (args.Length != 1 || (args[0] != "pick" && args[0] != "window" && args[0] != "named" && args[0] != "notepad")) return 2;
+            if(args[0]=="window" || args[0]=="named")Galama.DisplayPreview.PhysicalPixels();
             Thread worker = new Thread(new ThreadStart(delegate {
                 if (args[0] == "pick") Pick();
                 else Session(args[0]);

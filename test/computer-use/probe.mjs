@@ -12,10 +12,11 @@ import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 import { toolchain } from '../../desktop/host/native.mjs';
 
-export async function probe(name = 'Galama Check ' + randomUUID().slice(0, 8)) {
+export async function probe(name = 'Galama Check ' + randomUUID().slice(0, 8), program = 'WindowProbe') {
+  assert.match(program, /^(?:Window|Notes|Preview)Probe$/);
   const parent = await realpath(tmpdir());
   const dir = await mkdtemp(join(parent, 'galama-probe-'));
-  const exe = join(dir, 'WindowProbe.exe');
+  const exe = join(dir, program + '.exe');
   const { csc, args } = await toolchain('v4.0.30319').catch(() => toolchain('v3.5'));
   const env = {};
   for (const key of ['SystemRoot', 'SystemDrive', 'WINDIR', 'PATH', 'TEMP', 'TMP'])
@@ -36,7 +37,11 @@ export async function probe(name = 'Galama Check ' + randomUUID().slice(0, 8)) {
       ['/out:' + exe, '/main:WindowProbe', ...args, fileURLToPath(new URL('./Window.cs', import.meta.url))],
       { ...opts, timeout: 18000 },
     );
-    child = spawn(exe, ['external', name], { ...opts, stdio: ['pipe', 'pipe', 'inherit'], timeout: 185000 });
+    child = spawn(exe, [program === 'WindowProbe' ? 'external' : 'surface', name], {
+      ...opts,
+      stdio: ['pipe', 'pipe', 'inherit'],
+      timeout: 185000,
+    });
     closed = once(child, 'close');
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]();
     assert.equal((await lines.next()).value, 'READY');
@@ -49,6 +54,20 @@ export async function probe(name = 'Galama Check ' + randomUUID().slice(0, 8)) {
       },
       async capturing() {
         assert.equal((await lines.next()).value, 'CAPTURING');
+      },
+      async more() {
+        child.stdin.write('CUSTOM-READ\n');
+        const values = (await lines.next()).value.split('|');
+        return values.map((s, i) => (i === 0 ? Buffer.from(s, 'base64').toString('utf8') : Number(s)));
+      },
+      async monitor() {
+        child.stdin.write('SCREEN-BOUNDS\n');
+        const [width, height, left, top, right, bottom] = (await lines.next()).value.split('|').map(Number);
+        return {
+          width,
+          height,
+          hit: ([x, y]) => left <= x * width && x * width < right && top <= y * height && y * height < bottom,
+        };
       },
       async checkPointer(target, [x, y]) {
         assert.ok(['TITLE', 'MATCH'].includes(target));

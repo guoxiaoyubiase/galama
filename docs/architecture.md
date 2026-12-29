@@ -57,7 +57,7 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 
 | 源码 | 归档中的位置 | 负责的工作 |
 | --- | --- | --- |
-| [ui](../desktop/ui) | `out/renderer/galama/index.html` 和 `art/` | Dots 风格对话、活动、文件、自定义、迷你界面 |
+| [ui](../desktop/ui) | `out/renderer/galama/index.html` 和 `art/` | Dots 风格对话、活动、文件、自定义、迷你界面、桌面 PET |
 | [preload](../desktop/preload/index.cjs) | `out/preload/index.cjs` | 限定主文档和当前挂载的沙箱 iframe，建立端口 |
 | [main](../desktop/main) | `out/main/galama.mjs` | 生命周期、IPC 和设备界面 |
 | [诊断](../desktop/main/diagnostics.mjs) | `out/main/galama-check.mjs` | 仅在 `--win7-check` 下离线检查 |
@@ -72,7 +72,7 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 
 ## 移植了哪些 Bunny 代码
 
-基准为 [MiniMax Code 0.8.5 的 local-runtime-v2](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service)。[清单](../desktop/vendor/minimax/core/sources.json)记录 30 个上游 TypeScript 文件的原路径和 SHA-256。[生成脚本](../scripts/core.mjs)校验源码并提取实际执行的类和函数。保留原件和 MIT 许可，生成结果可以逐字对比。
+基准为 [MiniMax Code 0.8.5 的 local-runtime-v2](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service)。[清单](../desktop/vendor/minimax/core/sources.json)记录 31 个上游 TypeScript 文件的原路径和 SHA-256。[生成脚本](../scripts/core.mjs)校验源码并提取实际执行的类和函数。保留原件和 MIT 许可，生成结果可以逐字对比。
 
 | 能力 | 直接采用的上游实现 | Galama 负责的部分 |
 | --- | --- | --- |
@@ -82,15 +82,24 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 | 对话工具 | 历史搜索、原文分段读取、附件 ID、首用提示、记忆整理触发、反馈时间窗口和状态分类 | [对话](../desktop/host/conversation.mjs)、[原件](../desktop/host/assets.mjs)、[整理](../desktop/host/upkeep.mjs)和[诊断](../desktop/host/feedback.mjs)负责范围、额度和持久化 |
 | 长期记忆 | [对话搜索片段](../desktop/vendor/minimax/recall-core.ts)、[工作状态片段](../desktop/vendor/minimax/memory-ledger.ts) | [本地召回](../desktop/host/recall.mjs)按对话和事项检索。[记忆](../desktop/host/memory.mjs)核对原话、纠错、过期和遗忘 |
 | 复核与返工 | [完成条件](../desktop/vendor/minimax/done-checks.ts)、[复核级别](../desktop/vendor/minimax/review-tier.ts)、判定状态迁移、判定门槛和重试预算 | [判定](../desktop/host/verdict.mjs)绑定执行轮次和证据。[返工](../desktop/host/rework.mjs)回读原文、保留失败诊断并执行复验 |
+| 浏览器续做 | `BrowserTurnContextStore` | [浏览器服务](../desktop/host/browser-desk.mjs)按对话和回合标识保留隔离页并核对本次许可 |
 | 定时工作 | 事项标签、计划转换、Cron 规则校验和次数上限 | [本机调度](../desktop/host/schedule.mjs)使用 Croner 计算下一次时刻。[跟进](../desktop/host/follow.mjs)管理提醒、计划及文件变化 |
 
 本项目使用 ZCode 的执行器、权限范围和 Windows 本机数据目录。保留这些边界后，MiniMax 整套服务、账号系统、桌面程序、插件市场和遥测均无需安装。两边的数据库和插件接口不直接兼容。
+
+## 桌面 PET 和内嵌页
+
+[桌宠宿主](../desktop/main/pet.mjs)只创建一个透明置顶的 BaseWindow，随 ZCode 主进程关闭。窗口不挂在主窗口下，主程序最小化时仍能接收输入。桌宠和应用内迷你界面共用[同一个视图](../desktop/ui/mini.js)，与主对话共用草稿、附件和当前空间。独立的[预加载脚本](../desktop/preload/pet.cjs)只接收本地页面的请求。主进程同时检查发送者、主帧、URL 和动作白名单。PET 可以暂停、交还和停止，不能批准任务、确认窗口或读取视频帧。跨对话只传控制标识、状态和步数，点击进度气泡才切回原对话。[桌宠状态](../desktop/ui/pet-status.js)优先显示正在操作和待处理事项，其次是十秒内的新进展、临期待办和普通工作。
+
+[定位逻辑](../desktop/main/pet-geometry.mjs)用显示器工作区和全局 DIP 坐标计算拖动位置，保存底边中心点及它在原屏工作区的相对位置。显示器断开时暂回主屏，重接时重新定位。打开输入栏时不改位置记录，显示器变更时重新约束到可用工作区。拖动惯性默认关闭，松手后只在当前屏幕内短暂滑行。安静模式、减少动态效果、输入、列表和操作期间均停用惯性。[点击区域](../desktop/ui/pet-shape.js)从打包形象的透明度和可见控件生成，不读取桌面像素。
+
+整屏期间即使桌宠关闭也显示临时停止条。停止命令带当次操作标识，旧菜单、旧页面或过期请求不能停止之后的任务。操作期间尝试注册 Ctrl+Alt+F10，结束后释放。承载停止条的页面异常退出时会停止整屏任务。
 
 ## 双工操作与本机实况
 
 [MiniSkydive 文字运行时](../desktop/vendor/miniskydive/runtime.py)接收新目标、暂停输入、终止旧任务并检测循环。[宿主适配](../desktop/host/duplex.mjs)将这些操作映射到 Promise、取消信号和当前任务的执行状态。普通构建直接把[生成的 JavaScript](../desktop/vendor/miniskydive/runtime.js)打进 Host，无需安装 Python、语音模型、屏幕共享服务或独立代理。
 
-1. **确认范围。** 同时只允许一个交互式电脑任务。确认卡绑定用户原话和唯一网站或窗口。指定标题采用完整匹配，无法唯一定位时停止。手动方式等用户指向目标，再在小狐娘里确认进程名与标题。确认前不会采集窗口画面。
+1. **确认范围。** 同时只允许一个交互式电脑任务。确认卡绑定用户原话和明确的网站或窗口范围。指定标题采用完整匹配，无法唯一定位时停止。手动方式等用户指向目标，再在小狐娘里确认进程名与标题。确认前不会采集窗口画面。多窗口任务交给[窗口路由](../desktop/host/window-route.mjs)，预先核对最多四个不同的进程窗口实例。每次核对变更操作版本，同一批准不能跨窗口使用。回到前一个窗口时沿用原绑定和已写字段的校验。
 2. **逐步执行。** [控制策略](../desktop/host/control-policy.mjs)从用户文字提取明确的输入值、字段、先后顺序、选择项和次数限制。模型只能选本次观察中的编号。[动作循环](../desktop/host/computer.mjs)在执行前重新校验，回读后才记录结果。网页正文和控件标签不能增加权限。站内搜索只把用户要求的原词填进单一的 GET 搜索框，校验后访问同源搜索地址。
 3. **随时改口。** 旧模型请求可以取消，迟来的结果会被丢弃。已经派出的本地动作先回读，改口不会重放该动作。无法核实就停下。暂停不会自动继续。恢复和改口都重新观察同一个窗口或站点，保留已核实的历史，共享 12 步和 10 分钟上限。停止关闭会话和取帧通道，不回滚已经生效的操作。
 4. **显示画面。** [Windows 助手](../desktop/native/Control.cs)通过 `PrintWindow(PW_CLIENTONLY)` 读取确认窗口的客户区。取帧线程与命令回执分开，慢窗口只会占住一个请求。绘制范围按实际内容处理高 DPI 留白，用 UIA 控件的物理边界和原始客户区计算相对位置。隐藏、窗口身份变化或空白帧都不会回退到桌面截图。[网页](../desktop/main/web-page.mjs)使用没有登录状态的离屏 WebContentsView。不可见的 BaseWindow 提供原生绘制尺寸，不接收焦点或出现在任务栏。通过页面检查后才允许取帧。站点脚本、第三方资源和表单提交均被阻断。
@@ -109,6 +118,18 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 - 只接续从用户原话中按顺序匹配的连续步骤。接续时生成新确认卡，从原指令还原待做事项，不继承授权，累计上限仍为 12 步。改变目标后按新要求重新匹配，已用步数不归零。
 - 窗口重新匹配需核对窗口及进程的身份摘要，再由用户确认。已填写的字段由本机组件比对，回执中不存字段值、窗口句柄或画面。明确要求等待的文字在本机按整行匹配。没有获得正文读取许可时，改口也不能把状态比对升级为发送窗口文字。控件迟到时先有限次重读，再通过 MiniSkydive 暂停，继续时重新观察。
 - 隔离浏览器仅在可核实的同源公开链接后接续。不重建表单、搜索、历史、滚动或多标签。自主查找允许回到读过的上级目录。仅保留本次目标所需的经过筛选的短摘录，改变目标后清空。同一次多页对照的每条引文都要在对应文档中命中，链接由本机提供。
+
+### 整屏和跨应用
+
+整屏和单窗口使用不同的显式许可。[整屏采集](../desktop/native/Screen.cs)只在获得整屏许可后启用。根据已绑定的目标找到其所在显示器，以物理像素通过 GDI 取整帧。采集前后核对窗口和显示器，发现目标最小化、隐藏或失效即停止提供画面。指针优先标示操作控件，无控件时使用系统鼠标位置。Windows 7 使用 SetProcessDPIAware，只有新系统尝试每显示器感知。切换应用时只请求前置所选目标，不更改窗口大小或永久置顶。
+
+跨窗口填写只接受用户原话中明确的前缀和目标字段。独立的本机助手只返回一条匹配的静态 UIA 标签。主对话显示原文，核对通过后重新检查原文、窗口实例、目标字段和空白状态。模型负责识别请求，填写由本机完成。原文不写入任务载荷、模型选项、剪贴板或操作日志。多窗口只保留已回读的记录，重启后需重新发起。
+
+### 保留网页和手动核对
+
+[网页管理](../desktop/host/browser-desk.mjs)复用 MiniMax 0.8.5 的 BrowserTurnContextStore。每个对话最多保留一组隔离标签页，进程内最多三组，空闲十五分钟释放。关闭、重启、重置和恢复备份都不会复用先前网页的授权。新请求经确认后在同一标签页重新观察。导航或切换会让旧版本标识失效。上一次的页面引文、动作和预算不会进入下一次决策。
+
+[手动工具栏](../desktop/ui/desk.js)供已保留的网页及稳定暂停的交互任务使用。暂停期间只允许查找、引用、滚动和调整预览尺寸，不允许切换页面。交还前等待手动操作完成，随后重新观察。[本机 HTML](../desktop/main/local-page.mjs)由系统文件选择器读入独立内存页面，拒绝脚本、联网、其他本机文件及表单。摘录进入输入框，用户主动发送后才作为对话处理。
 
 ## 启动、调度和数据生命周期
 

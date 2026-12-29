@@ -16,9 +16,11 @@ export function operationStatus(p) {
 
 // Only a contiguous sequence of user-named actions has an unambiguous
 // next step. A changed goal starts a new sequence without resetting cost.
-export function operationRecord({ goal, target, url, pages }, receipts, history, surface) {
+export function operationRecord({ goal, target, url, pages, windows, carry }, receipts, history, surface) {
   const record = { receipts: receipts.slice() };
-  if (receipts.length >= operationLimit || !history.length) return record;
+  // A multi-app record is evidence, never permission to replay across
+  // processes after an interruption or a restart.
+  if (carry || windows?.length || receipts.length >= operationLimit || !history.length) return record;
   const plan = readbackPlan({ goal, target });
   const checks = remaining(plan, history);
   if (!checks.named.length || plan.named.length - checks.named.length !== history.length) return record;

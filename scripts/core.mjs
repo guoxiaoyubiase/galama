@@ -98,6 +98,11 @@ const upkeep = [
   block(tidy, '  }\n  private backOff', "/** The model's file tools"),
 ].join('\n');
 const sourceText = [
+  // The host stores only retained tab titles and public locations. Leave
+  // the MiniMax skills loader and its digest cache out of this build.
+  block(source('browser-state'), 'export class BrowserTurnContextStore')
+    .replace(/export function normalizeInAppBrowserTabs[^]*?\n}/, '')
+    .replace('export function listInAppBrowserTabs', 'function listInAppBrowserTabs'),
   upkeep,
   "import { createHash } from 'node:crypto'; import path from 'node:path';",
   block(activity, 'export function activityFromMessage', '/** Live assistant output'),

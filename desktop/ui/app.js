@@ -1,4 +1,6 @@
 import { needed, permissions } from '../shared/labels.mjs';
+import { desktopPet } from './bridge.js';
+import { browserToolbar } from './desk.js';
 import { createMini } from './mini.js';
 import { createThread } from './thread.js';
 import { trackReading } from './reading.js';
@@ -16,6 +18,8 @@ function referenceLink(ref) {
     ref.title,
     'reply',
     () => {
+      if (mini)
+        return bridge.mini({ kind: 'open', detail: ref.job || { space: sid(), message: ref.message } });
       if (ref.file) return openPanel('preview', { id: ref.file });
       if (ref.job) return openPanel('detail', { id: ref.job });
       const target = $('thread').querySelector('[data-n="' + ref.message + '"]');
@@ -89,7 +93,7 @@ async function jobAction(j, name, confirmed = false) {
   if (name === 'snooze') toast('15 分钟后再提醒你。');
   await refresh();
 }
-const mini = location.hash === '#mini' ? createMini() : null;
+const mini = desktopPet || location.hash === '#mini' ? createMini(desktopPet) : null;
 const area = $('text'),
   sheet = $('sheet'),
   body = $('panelBody'),
@@ -128,7 +132,18 @@ const setFocus = () => {
   if ($('amend').hidden && !sheet.open && (!mini || mini.isWriting())) area.focus({ preventScroll: true });
 };
 const live = controlBar({ refresh, openPanel, focus: setFocus });
-const viewer = mini ? null : createViewer(jobAction);
+const viewer = mini
+  ? null
+  : createViewer(jobAction, picture =>
+      browserToolbar(picture, (words, local) => {
+        const value =
+          (local ? '关于本机网页中的「' : '关于当前网页的「') + words.replace(/[「」“”"‘’]/gu, ' ') + '」，';
+        if (area.value.length + value.length + 1 > 7000) return toast('输入框文字太长，请缩短草稿后再引用。');
+        area.value += (area.value ? '\n' : '') + value;
+        area.oninput();
+        area.focus();
+      }),
+    );
 function resize() {
   $('firstUsage').hidden = !state?.welcome || !state.modelReady || !area.value.trim();
   $('starters').hidden = !state?.welcome || !!area.value || !!attachment || !!state.reference;
@@ -281,9 +296,13 @@ async function quote(ref, space = sid()) {
   setFocus();
 }
 function context() {
+  const ref = state.reference;
+  $('replying').hidden = !ref;
+  $('replying').replaceChildren(...(ref ? [referenceLink(ref), icon('x', '取消引用', () => quote({}))] : []));
+  if (mini) return;
   const { space, settings: s } = state;
   const policy = $('permission');
-  policy.hidden = !!mini;
+  policy.hidden = false;
   policy.title = '授权模式 · ' + permissions[state.permission][0];
   policy.toggleAttribute('data-explicit', state.permission !== 'follow');
   const items = [];
@@ -306,13 +325,37 @@ function context() {
         'chip',
       ),
     );
-  if (!mini && (state.tools?.active || state.tools?.mobile)) {
-    const computer = state.tools.active === 'computer-use';
+  if (state.tools?.active || state.tools?.mobile || state.tools?.desktop) {
+    const computer = state.tools.active === 'computer-use' || (!state.tools.active && state.tools.desktop);
     const label = computer ? '电脑' : state.tools.active ? '网页' : '';
-    const caption = [label, state.tools.mobile ? '手机预览' : ''].filter(Boolean).join(' · ');
+    const caption = [label, state.tools.desktop ? '整屏实况' : '', state.tools.mobile ? '手机预览' : '']
+      .filter(Boolean)
+      .join(' · ');
     const chip = btn(caption, computer ? 'computer' : 'link', showPanel('tools'), 'chip');
     chip.title = '操作工具偏好，可随时更改';
     items.push(chip);
+  }
+  if (state.desk) {
+    const d = state.desk;
+    const send = op => async () => {
+      await act('desk', { space: space.id, turn: d.turn, op });
+      await refresh();
+    };
+    const link = btn(
+      d.visible
+        ? '收起网页'
+        : d.local
+          ? '本机网页'
+          : d.tabs.length > 1
+            ? d.tabs.length + ' 个标签页'
+            : '继续浏览',
+      'link',
+      send(d.visible ? 'hide' : 'show'),
+      'chip',
+    );
+    link.title = (d.title || '') + ' · 本机保留，空闲 15 分钟后关闭';
+    items.push(link);
+    if (!d.visible) items.push(icon('x', '关闭保留的网页', send('close')));
   }
   const pending = state.jobs.filter(needed);
   if (state.remote?.phase === 'request')
@@ -323,9 +366,6 @@ function context() {
   if (!s.proactive && !s.pause)
     items.push(btn('开启跟进', 'bell', () => updateSettings({ proactive: true }), 'chip'));
   $('context').replaceChildren(...items);
-  const ref = state.reference;
-  $('replying').hidden = !ref;
-  $('replying').replaceChildren(...(ref ? [referenceLink(ref), icon('x', '取消引用', () => quote({}))] : []));
   const a = $('alert');
   a.hidden = !state.warning && state.modelReady;
   if (!a.hidden)
@@ -381,7 +421,7 @@ async function refresh() {
         $('compose').inert = false;
       }
       state = data;
-      live.render(state);
+      live.render(state, !!mini);
       viewer?.(state);
       if (changed) {
         showFiles = 8;
@@ -418,7 +458,8 @@ async function refresh() {
       }
       profile();
       resize();
-      if (data.openDetail)
+      if (data.openDetail === 'plans') await openPanel('plans');
+      else if (data.openDetail)
         await showRail('activity', data.openDetail === 'activity' ? undefined : data.openDetail);
       await refreshRail();
       reading?.();
@@ -439,7 +480,8 @@ async function send() {
     space = sid(),
     message = area.value;
   if (!goal) {
-    if (myTurns().length) await jobAction(myTurns()[0], 'stop');
+    const turn = myTurns()[0];
+    if (turn) await jobAction(turn, mini ? 'stopReply' : 'stop');
     return;
   }
   sending = true;
@@ -449,6 +491,8 @@ async function send() {
     const a = attachment;
     const steering = state.control && !a && !state.reference && command(goal);
     if (steering) {
+      if (mini && state.control.space !== space && !['stop', 'pause'].includes(steering.operation))
+        return toast('操作来自另一条对话，请点击进度气泡核对后继续。');
       await live.send(steering);
       if (sid() === space && area.value === message) await act('draft', { space, text: '' });
     } else if (!a && /^\/new-(bunny|galama)$/.test(goal)) {

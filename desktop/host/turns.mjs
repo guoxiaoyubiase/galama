@@ -198,6 +198,10 @@ export function submit(engine, space, a, provider) {
         reference,
         provider,
         native: native || undefined,
+        desk:
+          !provider && !native && !attachment && !reference && goal.length <= 1400
+            ? engine.browserDesk?.intent(space.id, goal)
+            : undefined,
         tools:
           !provider && !native && !reference?.native && Number.isInteger(a.windowId)
             ? turnTools(db, space.id, goal)
@@ -502,7 +506,9 @@ export async function route(engine, job, signal) {
       ? conversation(db, thread, p.n, context, { epoch, scope, signal, goal: input })
       : undefined;
   const guide = onboarding(db, p);
-  const plan = await engine.luna.plan(context, input, signal, engine.now(), history, guide.instructions);
+  const plan = p.desk
+    ? engine.browserDesk.plan(job.space, p.desk, input)
+    : await engine.luna.plan(context, input, signal, engine.now(), history, guide.instructions);
   signal.throwIfAborted();
   if (engine.closed) return;
   const settings = await engine.runtime.policy();

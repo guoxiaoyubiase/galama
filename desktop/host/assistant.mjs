@@ -41,7 +41,7 @@ import {
   canReconnect,
   reconnect,
 } from './sessions.mjs';
-import { poses, scheduled } from '../shared/labels.mjs';
+import { petScales, poses, scheduled } from '../shared/labels.mjs';
 import { basename } from 'node:path';
 import { ensure, safeError, text, InputError } from '../shared/spec.mjs';
 import { quiet, address } from '../shared/policy.mjs';
@@ -56,6 +56,7 @@ import { admit } from './queue.mjs';
 import { follow } from './follow.mjs';
 import { submit, recoverTurn, resolveReference, confirmChange, route } from './turns.mjs';
 import { execute } from './execute.mjs';
+import { BrowserDesk } from './browser-desk.mjs';
 import { Previews } from './previews.mjs';
 
 const active = new Set(['running', 'routing', 'checking']);
@@ -175,6 +176,7 @@ const viewFile = f => {
 
 export class Assistant {
   previews = new Previews();
+  browserDesk = new BrowserDesk(this.previews, () => this.signal());
   constructor({ dir, legacy, luna, worker, device, now = Date.now, update = () => {}, notify = () => {} }) {
     this.db = new Store(dir, { legacy, now });
     this.runtime = runtime(this.db);
@@ -223,6 +225,7 @@ export class Assistant {
     for (const c of this.inflight.values()) c.abort();
     await Promise.allSettled(this.pending);
     if (this.maintenance) await Promise.allSettled([this.maintenance]);
+    await this.browserDesk.clear();
     this.db.close();
   }
   alert(job) {
@@ -237,22 +240,54 @@ export class Assistant {
     const { messages, ...paging } = mini ? { messages: [] } : db.page(space.id, count, cursor);
     const notices = mini ? db.inbox() : [];
     const jobs = db.pageJobs(space.id, mini ? notices : messages, pastCount, mini).map(view);
-    const control = this.control?.job.space === space.id ? this.control.snapshot() : undefined;
+    const control = mini
+      ? this.control?.snapshot(true)
+      : this.control?.job.space === space.id
+        ? this.control.snapshot()
+        : undefined;
     if (control?.paused) for (const job of jobs) if (job.id === control.id) job.livePaused = true;
-    const files = mini ? [] : db.pageFiles(space.id, messages, fileCount).map(viewFile);
     const typing = db.all(
       "SELECT id,space,state,rev FROM jobs WHERE kind='turn' AND state IN ('queued','routing') ORDER BY ts",
-    );
-    const spaces = db.all(
-      'SELECT id,title,(SELECT count(*) FROM unread u WHERE u.space=spaces.id) AS unread,(SELECT min(n) FROM unread u WHERE u.space=spaces.id) AS firstUnread FROM spaces ORDER BY created',
     );
     const reference = this.references.get(space.id);
     if (reference && reference.epoch !== db.epoch(space.id)) this.references.delete(space.id);
     const settings = db.settings();
+    if (mini) {
+      // Neither PET needs project paths, summaries, approvals, memory,
+      // full model preferences or the history behind each event.
+      const { theme, pose, petScale, petQuiet, petInertia, pause, proactive } = settings;
+      return {
+        space: { id: space.id, title: space.title },
+        settings: { theme, pose, petScale, petQuiet, petInertia, pause, proactive },
+        control,
+        typing,
+        notices,
+        unread: db.get('SELECT count(*) AS n FROM unread').n,
+        reference: this.references.get(space.id),
+        jobs: jobs.map(
+          ({ id, space, kind, title, state, at, period, note, obstacle, tracking, livePaused }) => ({
+            id,
+            space,
+            kind,
+            title,
+            state,
+            at,
+            period,
+            note: note?.slice(0, 150),
+            obstacle: !!obstacle,
+            tracking,
+            livePaused,
+          }),
+        ),
+      };
+    }
+    const spaces = db.all(
+      'SELECT id,title,(SELECT count(*) FROM unread u WHERE u.space=spaces.id) AS unread,(SELECT min(n) FROM unread u WHERE u.space=spaces.id) AS firstUnread FROM spaces ORDER BY created',
+    );
     return {
       space: { ...space, root: space.root ? basename(space.root) : '' },
-      welcome: !mini && !messages.length && newProfile(db),
-      uploads: mini ? [] : listAssets(db, space.id),
+      welcome: !messages.length && newProfile(db),
+      uploads: listAssets(db, space.id),
       spaces,
       projectRevision: projectRevision(db, space.id),
       projects: projects(db, space.id).map((root, i) => ({
@@ -260,28 +295,27 @@ export class Assistant {
         name: basename(root),
         remote: remoteProject(root),
       })),
-      lines: mini
-        ? []
-        : listLines(db, space.id).map(l => ({
-            ...l,
-            context: l.context?.slice(0, 2400),
-            long: l.context?.length > 2400,
-          })),
+      lines: listLines(db, space.id).map(l => ({
+        ...l,
+        context: l.context?.slice(0, 2400),
+        long: l.context?.length > 2400,
+      })),
       pinned: db.pref('pin:' + space.id),
       tools: toolChoice(db, space.id),
+      desk: control ? undefined : this.browserDesk.view(space.id),
       remote: remoteInfo(db, space.id),
       messages,
       paging,
-      files,
+      files: db.pageFiles(space.id, messages, fileCount).map(viewFile),
       typing,
       control,
-      preview: mini ? undefined : this.previews.current(space.id, control),
+      preview: this.previews.current(space.id, control),
       jobs,
       settings,
       permission: this.runtime.mode(),
       home: db.pref('bunny.root'),
-      memories: mini ? [] : db.memories(space.id),
-      upkeep: mini ? undefined : { running: !!this.upkeep, last: db.pref('upkeep.status') },
+      memories: db.memories(space.id),
+      upkeep: { running: !!this.upkeep, last: db.pref('upkeep.status') },
       reference: this.references.get(space.id),
       notices,
       unread: spaces.reduce((n, s) => n + s.unread, 0),
@@ -332,6 +366,7 @@ export class Assistant {
       if (name === 'instructions')
         ensure(value.length <= 1400 && !sensitive(value), '偏好仅可填写 1400 字以内的普通文字。');
       if (name === 'theme') ensure(['dark', 'light', 'system'].includes(value), '主题无效。');
+      if (name === 'petScale') ensure(Object.hasOwn(petScales, value), '桌面形象大小无效。');
       if (name === 'pose') ensure(Object.hasOwn(poses, value), '形象无效。');
       if (name === 'watchInterval') ensure([5, 15, 30, 60].includes(value), '间隔无效。');
       if (name === 'quietStart' || name === 'quietEnd')
@@ -342,6 +377,8 @@ export class Assistant {
       !!s.quietStart === !!s.quietEnd && (!s.quietStart || s.quietStart !== s.quietEnd),
       '请填写不同的起止时间。',
     );
+    if (changes.desktopPet) s.mini = false;
+    if (changes.mini) s.desktopPet = false;
     modelSettings(s);
     this.luna.model = s.assistantModel;
     this.luna.effort = s.assistantEffort;
@@ -404,6 +441,7 @@ export class Assistant {
     ensure(!this.maintenance, '正在处理本机备份，请稍候。');
     if (a.action === 'checkpoints') {
       if (a.op === 'list') return checkpoints(this, a);
+      if (['reset', 'restore'].includes(a.op)) await this.browserDesk.clear();
       this.maintenance = checkpoints(this, a);
       try {
         return await this.maintenance;
@@ -421,6 +459,25 @@ export class Assistant {
       space = db.thread(a.space || db.pref('current'));
     let value;
     switch (a.action) {
+      case 'localWeb':
+      case 'desk': {
+        const current = () =>
+          !this.closed && !this.maintenance && db.pref('current') === a.space && !this.control;
+        ensure(current(), '当前页面正在操作或对话已切换。');
+        try {
+          if (a.action === 'localWeb') {
+            const request = { windowId: a.windowId, mobile: toolChoice(db, space.id).mobile };
+            return await this.browserDesk.openLocal(
+              space.id,
+              signal => this.device.browserContext.local(request, signal),
+              current,
+            );
+          }
+          return await this.browserDesk.control(a);
+        } finally {
+          this.signal();
+        }
+      }
       case 'tools':
         selectTools(db, space.id, a);
         break;
@@ -517,6 +574,7 @@ export class Assistant {
         db.run('UPDATE spaces SET title=? WHERE id=?', text(a.title, 60, '对话名称'), space.id);
         break;
       case 'reset':
+        await this.browserDesk.close(space.id);
         db.tx(() => {
           db.boundary(space.id);
           db.pref('pin:' + space.id, '');
@@ -661,7 +719,10 @@ export class Assistant {
             !['replace', 'allow'].includes(a.operation) || a.confirm === true,
             '请先确认新的操作要求或目标窗口。',
           );
-          await handle.control(a.operation, a.revision, a.goal);
+          if (a.operation === 'browse') {
+            ensure(db.pref('current') === space.id, '请在当前对话接管网页。');
+            value = await handle.control('browse', a.revision, { op: a.op, value: a.value });
+          } else await handle.control(a.operation, a.revision, a.goal);
         }
         break;
       }
@@ -678,6 +739,19 @@ export class Assistant {
         const reply = text(a.answer || '', 1600, '补充要求', !job.payload.question);
         const ready = await settleHandoff(this, job, reply);
         value = repeatAssignment(this, ready, reply, { fresh: !job.payload.question || a.fresh === true }).id;
+        break;
+      }
+      case 'stopReply': {
+        const job = db.job(a.id);
+        ensure(
+          job.rev === a.rev &&
+            job.kind === 'turn' &&
+            job.space === space.id &&
+            space.id === db.pref('current') &&
+            ['queued', 'routing'].includes(job.state),
+          '这条回复已结束或切换。',
+        );
+        this.stop(job);
         break;
       }
       case 'stop':

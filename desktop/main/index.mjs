@@ -1,7 +1,11 @@
+import { createPet } from './pet.mjs';
 import { nativeBrowser } from './native-browser.mjs';
 import {
   app,
   BaseWindow,
+  screen,
+  globalShortcut,
+  Menu,
   BrowserWindow,
   nativeImage,
   ipcMain,
@@ -37,7 +41,22 @@ const dir = join(root, 'data'),
   base = dirname(fileURLToPath(import.meta.url));
 const legacy = join(user, 'ZCode-Win7', '.zcode', 'cli', 'plugins', 'data', 'galama@galama-community');
 const resources = process.resourcesPath;
-const surfaces = webSurfaces({ BaseWindow, WebContentsView, session });
+const surfaces = webSurfaces({
+  BaseWindow,
+  WebContentsView,
+  session,
+  async chooseHtml(id) {
+    const win = all().find(item => item.id === id);
+    const active = () => live(win) && visible.has(id) && win.isVisible() && !win.isMinimized();
+    ensure(active() && win.isFocused(), '请在当前小狐娘窗口选择本机网页。');
+    const result = await dialog.showOpenDialog(win, {
+      title: '仅在本机预览 HTML',
+      filters: [{ name: 'HTML 网页', extensions: ['html', 'htm'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    });
+    if (!result.canceled && result.filePaths.length === 1 && active()) return result.filePaths[0];
+  },
+});
 // Runs inside ZCode Desktop's main process. ZCode owns the app lifecycle,
 // data profile, menu, shell windows and tray.
 const hostEntry = pathToFileURL(join(base, '../renderer/index.html')).href;
@@ -46,6 +65,7 @@ let client,
   requester,
   quitting = false;
 let autoOpen = process.argv.includes('--galama');
+const themes = new WeakMap();
 const hosts = new Set(),
   visible = new Set(),
   drafts = new Map(),
@@ -78,10 +98,33 @@ let lastNotification;
 const live = win => !!win && !win.isDestroyed() && !win.webContents.isDestroyed();
 const host = () => (live(lastHost) ? lastHost : [...hosts].find(live));
 const owner = () => (live(requester) ? requester : host());
+const pet = createPet({
+  BaseWindow,
+  WebContentsView,
+  screen,
+  ipcMain,
+  globalShortcut,
+  Menu,
+  base,
+  open: openMain,
+  stop: token => client.call('stopControl', token),
+  save: point => client.call('petPosition', point),
+  call: async input => {
+    if (input.action === 'portrait') return portrait(input.key);
+    const win = host();
+    ensure(win && client && !quitting, '当前桌面已关闭。');
+    return command(input, win, true);
+  },
+});
 function all() {
   return [...hosts].filter(live);
 }
 function deliver(name, value) {
+  if (name === 'update') {
+    pet.set(value);
+    const { busy, unread, mini } = value;
+    value = { busy, unread, mini };
+  } else if (name === 'draft') pet.send(name, value);
   for (const win of all()) win.webContents.send('galama:' + name, value);
 }
 function authorized(event) {
@@ -140,25 +183,38 @@ function show(win) {
   win.show();
   win.focus();
 }
-function openMain() {
+function openMain(detail) {
   const main = host();
   if (!main) return;
   show(main);
-  main.webContents.send('galama:open');
+  main.webContents.send('galama:open', detail);
 }
 function refresh() {
   if (!client || quitting) return;
   const reading = all().some(win => win.isFocused() && visible.has(win.id));
   client.call('visibility', reading).catch(() => {});
 }
-function inform(space) {
+function inform({ space, detail, type }) {
   if (quitting) return;
   const main = host();
-  const title = '小狐娘',
-    body = '有新的结果或提醒，点击查看。';
+  // Keep lock-screen notifications generic. The actual title, answer
+  // and any pending decision stay in the correct conversation.
+  const title = '小狐娘';
+  const body =
+    {
+      decision: '有任务需要你确认，点击查看。',
+      result: '有新的任务进展，点击查看。',
+      reminder: '有一项提醒到期了，点击查看。',
+      reply: '有一条新回复，点击查看。',
+    }[type] || '有新的结果或提醒，点击查看。';
   const open = async () => {
-    if (space) await client?.call('act', { action: 'switch', id: space }).catch(() => {});
-    openMain();
+    if (quitting || !client) return;
+    try {
+      if (space) await client.call('act', { action: 'switch', id: space });
+      openMain(detail);
+    } catch {
+      openMain();
+    }
     refresh();
   };
   try {
@@ -239,7 +295,7 @@ async function portrait(key) {
   const path = join(base, '../renderer/galama/art', key + '.png');
   return 'data:image/png;base64,' + (await readFile(path, 'base64'));
 }
-async function command(input, win) {
+async function command(input, win, fromPet = false) {
   requester = win;
   input.windowId = win.id;
   const a = input.action;
@@ -275,8 +331,9 @@ async function command(input, win) {
     ensure(typeof input.space === 'string' && input.space.length === 36, '对话无效。');
     if (input.text) drafts.set(input.space, input.text);
     else drafts.delete(input.space);
-    for (const other of all())
-      if (other !== win) other.webContents.send('galama:draft', { space: input.space, text: input.text });
+    const change = { space: input.space, text: input.text };
+    if (!fromPet) pet.send('draft', change);
+    for (const other of all()) if (other !== win || fromPet) other.webContents.send('galama:draft', change);
     return;
   }
   if (a === 'snapshot') {
@@ -289,6 +346,7 @@ async function command(input, win) {
       for (const file of result.uploads || []) unique.set(file.id, { ...unique.get(file.id), ...file });
     return {
       ...result,
+      ...(fromPet ? { hostTheme: themes.get(win) } : {}),
       draft: drafts.get(result.space.id) || '',
       attachment: attachments.get(result.space.id),
       uploads: [...unique.values()],
@@ -333,8 +391,9 @@ async function command(input, win) {
       });
     if (!drafts.get(input.space) || drafts.get(input.space).trim() === input.goal.trim()) {
       drafts.delete(input.space);
-      for (const other of all())
-        if (other !== win) other.webContents.send('galama:draft', { space: input.space, text: '' });
+      const change = { space: input.space, text: '' };
+      if (!fromPet) pet.send('draft', change);
+      for (const other of all()) if (other !== win || fromPet) other.webContents.send('galama:draft', change);
     }
     return result;
   }
@@ -442,13 +501,17 @@ ipcMain.on('galama:ready', async event => {
     win.webContents.send('galama:open');
   }
 });
-ipcMain.on('galama:visible', (event, value) => {
+ipcMain.on('galama:visible', (event, value, theme) => {
   const win = authorized(event);
   if (!win || !hosts.has(win) || quitting) return;
   if (value) {
     visible.add(win.id);
     lastHost = win;
   } else visible.delete(win.id);
+  if (theme === 'dark' || theme === 'light') {
+    themes.set(win, theme);
+    if (win === host()) pet.send('theme', theme);
+  }
   refresh();
 });
 for (const name of ['action', 'files']) {
@@ -488,8 +551,10 @@ app.on('second-instance', (_e, argv) => {
   if (host()) openMain();
   else autoOpen = true;
 });
+app.on('before-quit', () => pet.close());
 app.once('will-quit', event => {
   quitting = true;
+  pet.close();
   clearTimeout(recover);
   lastNotification?.close();
   surfaces.clear();

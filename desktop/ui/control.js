@@ -86,8 +86,9 @@ export function controlBar({ refresh, openPanel, focus }) {
     }
   }
   return {
-    render(state) {
+    render(state, compact = false) {
       current = state.control;
+      if (compact) return;
       if (editing && (editing !== current?.token || !current.paused)) edit(false);
       if (pending && (pending.token !== current?.token || current.revision > pending.revision)) {
         if (current?.token === pending.token && current.paused && current.revision === pending.revision + 1)
@@ -120,32 +121,77 @@ export function controlBar({ refresh, openPanel, focus }) {
       stop.title = '停止本次操作 (Esc)';
       const { candidate } = lease;
       box.classList.toggle('verifyWindow', !!candidate);
+      if (candidate?.transfer) {
+        const t = candidate.transfer;
+        box.replaceChildren(
+          element(
+            'div',
+            'opCandidate',
+            span('核对原文 · 来自「' + t.from + '」'),
+            element('strong', '', t.text),
+            element(
+              'small',
+              '',
+              '只填入「' +
+                t.to +
+                '」的空白「' +
+                t.field +
+                '」输入框。原文仅在本机核对，确认目标不会自动发送。',
+            ),
+          ),
+          btn('确认填入', 'check', () => apply(lease, 'allow'), 'primary'),
+          stop,
+        );
+        return;
+      }
       if (candidate) {
         const text = element(
           'div',
           'opCandidate',
-          span('核对目标窗口 · ' + candidate.app),
+          span(
+            (candidate.total
+              ? '核对窗口 ' + candidate.position + '/' + candidate.total + ' · '
+              : '核对目标窗口 · ') + candidate.app,
+          ),
           element('strong', '', candidate.title),
           element(
             'small',
             '',
-            candidate.statusOnly
-              ? '仅在本机核对指定状态。模型可见控件名称和操作结果。'
-              : candidate.readText
-                ? '窗口中可见的标签和状态文字会交给模型。请先确认没有敏感内容。'
-                : '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。',
+            (lease.desktop ? '会在本机显示所在的整块屏幕，其他窗口也可能入镜。' : '') +
+              (candidate.matchLabel
+                ? '在本机匹配以「' + candidate.matchLabel + '」开头的一行状态文字，填写前会再请你核对。'
+                : candidate.emptyField
+                  ? '只检查空白「' + candidate.emptyField + '」输入框，请避开会自动发送的表单。'
+                  : candidate.statusOnly
+                    ? '仅在本机核对指定状态。模型可见控件名称和操作结果。'
+                    : candidate.readText
+                      ? '窗口中可见的标签和状态文字会交给模型。请先确认没有敏感内容。'
+                      : lease.desktop
+                        ? '请先收起私人信息。'
+                        : '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。'),
           ),
         );
         box.replaceChildren(
           text,
-          btn('允许此窗口', 'check', () => apply(lease, 'allow'), 'primary'),
+          btn(
+            lease.desktop ? '允许此窗口和整屏实况' : '允许此窗口',
+            'check',
+            () => apply(lease, 'allow'),
+            'primary',
+          ),
           stop,
         );
         return;
       }
       const web = lease.target === 'browser';
       const title =
-        (web ? '网页操作' : '电脑操作') +
+        (web
+          ? '网页操作'
+          : lease.onWindow
+            ? '窗口 ' + lease.onWindow.position + '/' + lease.onWindow.total
+            : lease.desktop
+              ? '整屏操作'
+              : '电脑操作') +
         ' · ' +
         (lease.replacing
           ? '正在改口'

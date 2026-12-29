@@ -12,6 +12,7 @@ export async function tabs(context, request, signal, progress, open = interactiv
   );
   if (urls.length === 1) return open(context, request, signal, progress);
   const windows = new Map();
+  const read = new Set();
   let active = 0,
     goal = request.goal,
     view,
@@ -36,7 +37,7 @@ export async function tabs(context, request, signal, progress, open = interactiv
     // Carry enough evidence to compare tabs. The other pages are already
     // filtered locally. The Host checks each quote against its own text.
     const previous = Array.from(windows, ([i, tab]) =>
-      i === active
+      i === active || !read.has(i)
         ? null
         : {
             label: label(i),
@@ -48,7 +49,7 @@ export async function tabs(context, request, signal, progress, open = interactiv
     view = { ...current().view, pages, previous, choices };
     return view;
   }
-  async function activate(index) {
+  async function activate(index, manual = false) {
     signal.throwIfAborted();
     if (!windows.has(index)) {
       const surface = await open(
@@ -60,7 +61,11 @@ export async function tabs(context, request, signal, progress, open = interactiv
       windows.set(index, { surface });
     }
     const tab = windows.get(index);
-    tab.view = await tab.surface.observe(goal, !!tab.view || goal !== request.goal);
+    tab.view =
+      !read.has(index) && tab.view && !manual && tab.surface.renew
+        ? await tab.surface.renew(goal)
+        : await tab.surface.observe(goal, !!tab.view || goal !== request.goal);
+    if (!manual) read.add(index);
     signal.throwIfAborted();
     active = index;
     revision++;
@@ -81,7 +86,36 @@ export async function tabs(context, request, signal, progress, open = interactiv
   }
   return {
     get links() {
-      return Array.from(windows.values()).flatMap(tab => tab.surface.links);
+      return Array.from(read).flatMap(i => windows.get(i).surface.links);
+    },
+    get mobile() {
+      return current().surface.mobile;
+    },
+    park() {
+      for (const tab of windows.values()) tab.surface.park();
+      read.clear();
+    },
+    async renew(next) {
+      goal = next;
+      read.clear();
+      await activate(active);
+      return view;
+    },
+    async browse(op, value) {
+      if (op === 'tab') {
+        ensure(Number.isSafeInteger(value) && windows.has(value), '这个标签尚未打开。');
+        await activate(value, true);
+        return;
+      }
+      const tab = current();
+      const result = await tab.surface.browse(op, value);
+      if (op !== 'quote') {
+        tab.view = await tab.surface.observe();
+        compose();
+        revision++;
+        local = 0;
+      }
+      return result;
     },
     async observe(next, refresh) {
       if (!refresh) return view;

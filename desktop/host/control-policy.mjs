@@ -3,12 +3,86 @@
 import { sensitive, unquoted, affirmative } from '../shared/content.mjs';
 import { webInputs, pageActions, requestedTabs, exploreSite } from '../shared/web-policy.mjs';
 import { ensure, text } from '../shared/spec.mjs';
-export function namedWindow(goal) {
+// A route can only come from unquoted user clauses. An ordinal asks the
+// user to point to a window; no list of open applications is collected.
+function locations(goal) {
+  const mask = unquoted(goal);
   const pattern =
-    /(?:窗口(?:标题)?(?:为|是)?|window(?: named)?)\s*[「“"]([^「」“”"\n]{1,150})[」”"]|[「“"]([^「」“”"\n]{1,150})[」”"]\s*(?:的)?(?:窗口|window)/giu;
-  const titles = new Set([...goal.matchAll(pattern)].map(m => (m[1] || m[2]).trim()));
-  ensure(titles.size <= 1, '每次只能确认一个窗口。请分开发送。');
-  return titles.values().next().value;
+    /(?:窗口(?:标题)?(?:为|是)?|window(?: named)?)\s*[「“"]([^「」“”"\n]{1,150})[」”"]|[「“"]([^「」“”"\n]{1,150})[」”"]\s*(?:的)?(?:窗口|window)|第([一二三四1-4])个窗口|窗口([一二三四1-4])(?![\d一二三四])/giu;
+  const points = [];
+  for (const m of mask.matchAll(
+    /第([\d〇零一二三四五六七八九十两]+)个窗口|窗口(\d+|[〇零一二三四五六七八九十两]+)(?![\d〇零一二三四五六七八九十两])/gu,
+  )) {
+    if (affirmative(mask, m.index))
+      ensure(/^[1234一二三四]$/.test(m[1] || m[2]), '请用第一到第四个窗口指定目标。');
+  }
+  // Never attach commands following a denied target to the previous
+  // window (even across punctuation or a long quoted caption).
+  let denied;
+  function endDenied(end) {
+    if (denied === undefined) return;
+    ensure(
+      !/(?:点击|点|选择|选中|切换|填写|填入|输入|写入|勾选|展开|折叠|滚动|复制|转填|转录|读取|查看|检查|核对|click|select|check|fill|read)/iu.test(
+        mask.slice(denied, end),
+      ),
+      '请把允许操作的窗口和动作写在一起，省略不操作的窗口。',
+    );
+    denied = undefined;
+  }
+  for (const m of goal.matchAll(pattern)) {
+    const at = m.index + (m[2] ? m[0].length - 1 : 0);
+    if (!mask[at]?.trim()) continue;
+    endDenied(m.index);
+    if (!affirmative(mask, at)) {
+      denied = m.index + m[0].length;
+      continue;
+    }
+    const title = (m[1] || m[2])?.trim();
+    const ordinal = m[3] || m[4];
+    if (!title && !ordinal) continue;
+    const num = ordinal && (Number(ordinal) || '零一二三四'.indexOf(ordinal));
+    points.push({
+      index: m.index,
+      end: m.index + m[0].length,
+      title: title || null,
+      key: title ? 'title:' + title : 'pick:' + num,
+      label: title || '第' + num + '个窗口',
+    });
+  }
+  endDenied(goal.length);
+  return points;
+}
+export function namedWindow(goal) {
+  const points = locations(goal);
+  ensure(new Set(points.map(p => p.key)).size <= 1, '改口只能操作同一个窗口，跨窗口请重新发起。');
+  return points[0]?.title || undefined;
+}
+export function windowScope(goal, preferDesktop = false) {
+  const mask = unquoted(goal);
+  const explicit = [
+    ...mask.matchAll(
+      /整个桌面|全桌面|整块屏幕|(?:全|整)屏(?:幕)?(?:实况|显示|预览|模式)?|跨(?:应用|软件|窗口|程序)|full[ -]?(?:screen|desktop)|across (?:windows|apps)/giu,
+    ),
+  ];
+  const deny =
+    explicit.some(m => !affirmative(mask, m.index)) ||
+    /仅(?:限|显示|预览|操作)(?:这个|当前|一个|此)?窗口|只(?:看|显示|预览|操作)(?:这个|当前|一个|此)?窗口/u.test(
+      mask,
+    );
+  const points = locations(goal);
+  const windows = [...new Map(points.map(({ title, key, label }) => [key, { title, label }])).values()];
+  ensure(windows.length <= 4, '一次最多核对 4 个窗口。');
+  const multi = windows.length > 1;
+  ensure(!multi || !deny, '当前要求限制为单个窗口。请只指定一个窗口，或允许跨应用操作。');
+  const desktop = !deny && (preferDesktop === true || multi || explicit.length > 0);
+  const plan = points.length > 1 ? readbackPlan({ target: 'window', goal }, points) : undefined;
+  if (plan) ensure(plan.named.length <= 12, '跨应用任务最多 12 步，请分开发送。');
+  return {
+    ...(plan?.window.transfer ? { transfer: plan.window.transfer } : {}),
+    ...(desktop ? { desktop: true } : {}),
+    ...(multi ? { windows } : windows[0]?.title ? { windowTitle: windows[0].title } : {}),
+    ...(!plan?.window.transfer && needsVisibleText(goal) ? { readText: true } : {}),
+  };
 }
 const risky =
   /(?:密码|秘钥|口令|密钥|验证码|凭据|令牌|个人身份|身份证|银行卡|支付|付款|转账|交易|下单|购买|登录|登陆|注册|授权|删除|卸载|安装|重置|下载|上传|提交|转发|发送|群发|发帖|发布到|粘贴板|剪贴板|快捷键|改注册表|终端|命令行|运行脚本|执行命令|powershell|api[_ -]?key|sign[ -]?in|log[ -]?in|sign[ -]?up|\b(?:password|secret|credential|token|pin|otp|payment|pay|submit|share|send|publish|post|upload|download|install|delete|remove|checkout|purchase|transfer|clipboard|terminal|cmd|shell|runas)\b)/iu;
@@ -63,7 +137,59 @@ export function requestText(goal) {
 
 // Derive checks only from the approved text. Page content can never add an
 // action or increase a budget. Unknown phrasings still go to the operator.
-function readbackPlan({ target, goal }) {
+// Copying is intentionally a narrow, separately reviewed operation. It
+// carries one visible static line, never the current value of an input.
+function transferPlan(goal, points) {
+  const [a, b] = points;
+  if (!b) return;
+  const middle = goal.slice(a.end, b.index);
+  if (!/(?:复制|抄写|转填|转录)|(?:开头|状态栏).*(?:填入|写入)/u.test(unquoted(middle))) return;
+  const lead = goal.slice(0, a.index).trim();
+  const from = middle.match(
+    /^\s*(?:的|上|中|里|内)?\s*以\s*[「“"]([^「」“”"\n]{2,48})[」”"]\s*开头的(?:那|一)?(?:行)?(?:可见)?(?:状态栏?|标签|普通)?(?:文字|内容|文本)?\s*[，,]?\s*(?:复制|抄写|转填|转录|填入|写入)(?:到|至|进|入)?\s*$/u,
+  );
+  const to = goal
+    .slice(b.end)
+    .match(
+      /^\s*(?:里|中|内|上)?的?\s*(?:空白)?[「“"]([^「」“”"\n]{1,64})[」”"]\s*(?:输入框|文本框|字段|框)(?:里|中|内)?[。.!！]?\s*$/u,
+    );
+  ensure(
+    points.length === 2 &&
+      a.key !== b.key &&
+      /^(?:@computer-use\s*)?(?:请|麻烦)?(?:帮我)?(?:跨应用|跨窗口)?\s*(?:把|将|从)$/iu.test(lead) &&
+      from &&
+      to &&
+      from[1].trim().length >= 2 &&
+      to[1].trim() &&
+      !prohibited(from[1]) &&
+      !prohibited(to[1]),
+    '请单独说“把第一个窗口中以「进度」开头的状态文字复制到第二个窗口的「备注」输入框”。',
+  );
+  return { prefix: from[1].trim(), field: to[1].trim() };
+}
+function readbackPlan({ target, goal }, locationsForGoal) {
+  if (target !== 'window') return parseActions(target, goal);
+  const points = locationsForGoal ?? locations(goal);
+  const transfer = transferPlan(goal, points);
+  if (transfer) return { named: [], window: { multi: true, freeFill: false, transfer } };
+  const keys = [...new Set(points.map(p => p.key))];
+  if (keys.length < 2) return parseActions(target, goal);
+  const named = [];
+  const intro = parseActions(target, goal.slice(0, points[0].index));
+  ensure(!intro.named.length && !intro.window.freeFill, '请先指定窗口，再说明各自要做的操作。');
+  for (let i = 0; i < points.length; i++) {
+    const point = points[i],
+      part = goal.slice(point.end, points[i + 1]?.index);
+    const actions = parseActions(target, part);
+    ensure(
+      !actions.window.freeFill && actions.named.length && (!requestText(part) || i === points.length - 1),
+      '请分别写出每个窗口内的控件名称和操作，填写内容放在引号内。最后一步可以核对界面文字。',
+    );
+    for (const action of actions.named) named.push({ ...action, surface: keys.indexOf(point.key) });
+  }
+  return { named, window: { freeFill: false, multi: true } };
+}
+function parseActions(target, goal) {
   const named = [];
   if (target === 'notepad') return { named };
   const source = goal.replace(/https?:\/\/[^\s，。；、！]+/gi, part => ' '.repeat(part.length));
@@ -92,13 +218,20 @@ function readbackPlan({ target, goal }) {
     if (target !== 'window' && kind !== 'click') continue;
     if (m[4] && (target !== 'window' || kind === 'fill')) continue;
     const label = (m[2] || m[3] || m[4]).trim();
+    const explicitField = source
+      .slice(0, m.index)
+      .match(
+        /(?:输入框|文本框|栏位|字段)\s*[「“"‘]([^」”"’\n]{1,80})[」”"’]\s*(?:中|内|里)?\s*$|[「“"‘]([^」”"’\n]{1,80})[」”"’]\s*(?:输入框|文本框|栏位|字段)\s*(?:中|内|里)?\s*$/u,
+      );
     const field =
       kind === 'fill' &&
-      source
-        .slice(0, m.index)
-        .match(
-          /(标题|主题|关键词|关键字|筛选|搜索|查找内容|查找|描述|摘要|备注|正文|内容|名称|title|subject|keywords?|filter|search|find|description|summary|notes?|body|content|name)[」”"’]?\s*(?:输入框|文本框|框|栏|字段)?(?:中|内|里)?\s*$/iu,
-        )?.[1];
+      (explicitField?.[1] ||
+        explicitField?.[2] ||
+        source
+          .slice(0, m.index)
+          .match(
+            /(标题|主题|关键词|关键字|筛选|搜索|查找内容|查找|描述|摘要|备注|正文|内容|名称|title|subject|keywords?|filter|search|find|description|summary|notes?|body|content|name)[」”"’]?\s*(?:输入框|文本框|框|栏|字段)?(?:中|内|里)?\s*$/iu,
+          )?.[1]);
     if (!label) continue;
     if (kind === 'fill') named.push({ kind, label, index: m.index, ...(field ? { field } : {}) });
     else
@@ -123,6 +256,12 @@ function readbackPlan({ target, goal }) {
       if (!affirmative(countText, m.index)) continue;
       const kind = m[1] === '展开' ? 'openNode' : /^选/u.test(m[1]) ? 'item' : 'closeNode';
       named.push({ kind, label: m[2].trim(), index: m.index });
+    }
+    const combos =
+      /(?:下拉框|下拉列表|组合框)\s*[「“"]([^」”"\n]{1,36})[」”"]\s*(?:中|里|内)?\s*(?:选择|选为|设为|切换为)\s*[「“"]([^」”"\n]{1,36})[」”"]/gu;
+    for (const m of source.matchAll(combos)) {
+      if (!affirmative(countText, m.index)) continue;
+      named.push({ kind: 'combo', label: m[1].trim() + ' → ' + m[2].trim(), index: m.index });
     }
     const switches =
       /(取消勾选|取消选中|勾选|选中(?!了|的|哪|什么|列表项)|选择单选项|uncheck|check|select)\s*(?:复选框|单选项)?\s*(?:[「“"]([^」”"\n]+)[」”"]|([\p{L} ]{1,32})(?=[、。，,;；\n]|$))/giu;
@@ -175,7 +314,13 @@ function isReceipt(row, expected) {
 function remaining(plan, history) {
   let n = 0;
   const clicks = history.filter(row => ['follow', 'expand', 'section'].includes(row.kind)).length;
-  for (const row of history) if (plan.named[n] && isReceipt(row, plan.named[n])) n++;
+  for (const row of history)
+    if (
+      plan.named[n] &&
+      (plan.named[n].surface === undefined || plan.named[n].surface === row.surface) &&
+      isReceipt(row, plan.named[n])
+    )
+      n++;
   const literalDone =
     !plan.window &&
     plan.clicks === undefined &&
@@ -226,6 +371,7 @@ const description = {
   scroll: '滚动到',
   page: '切换到',
   item: '选择列表项',
+  combo: '选择下拉项',
   scrollTop: '滚到顶部',
   scrollBottom: '滚到底部',
   openNode: '展开节点',
@@ -256,5 +402,18 @@ function content(choice, plan, goal) {
   return value;
 }
 
-export const namedControls = new Set(['item', 'openNode', 'closeNode', 'tab', 'scrollTop', 'scrollBottom']);
+export const namedControls = new Set([
+  'click',
+  'fill',
+  'combo',
+  'check',
+  'uncheck',
+  'select',
+  'item',
+  'openNode',
+  'closeNode',
+  'tab',
+  'scrollTop',
+  'scrollBottom',
+]);
 export { prohibited, description, eligible, readbackPlan, remaining, content };

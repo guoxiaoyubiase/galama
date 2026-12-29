@@ -35,6 +35,29 @@ internal sealed class WindowProbe : Form
     private readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer();
     protected override bool ShowWithoutActivation { get { return true; } }
 
+    private readonly ComboBox period=new ComboBox();
+    private readonly TextBox custom=new TextBox();
+    private readonly CheckBox hints=new CheckBox();
+    private void AdditionalControls()
+    {
+        ClientSize=new Size(350,640);
+        period.AccessibleName="分组";
+        period.DropDownStyle=ComboBoxStyle.DropDownList;
+        period.Items.Add("按日");
+        period.Items.Add("按周");
+        period.SelectedIndex=0;
+        period.SetBounds(4,500,270,30);
+        custom.AccessibleName="活动代号";
+        custom.SetBounds(4,534,270,26);
+        hints.Text="显示标尺";
+        hints.SetBounds(4,566,270,28);
+        var render=new Button();
+        render.Text="生成预览";
+        render.SetBounds(4,596,270,30);
+        render.Click+=delegate{clicks++;status.Text="预览成功";};
+        Controls.AddRange(new Control[]{period,custom,hints,render});
+    }
+
     private WindowProbe(bool controlled, string externalName)
     {
         Text = externalName ?? "Galama window test";
@@ -140,6 +163,50 @@ internal sealed class WindowProbe : Form
                         Console.Out.Flush();
                         Thread.Sleep(3000);
                     }
+                }));
+                continue;
+            }
+            if(command=="CHANGE-STATUS" || command=="TYPE-BODY" || command=="RESET-FIELDS" || command=="DUPLICATE"){
+                Invoke(new MethodInvoker(delegate{
+                    if (command=="CHANGE-STATUS") status.Text="尚未排版";
+                    if (command=="TYPE-BODY") body.Text="我自己的内容";
+                    if (command=="RESET-FIELDS") {status.Text="尚未预览";body.Text="";}
+                    if (command=="DUPLICATE") {
+                        Label second=new Label();
+                        second.Text="尚未开始";
+                        second.Location=new Point(270,120);
+                        Controls.Add(second);
+                        second.BringToFront();
+                    }
+                    Console.WriteLine("OK");
+                    Console.Out.Flush();
+                }));
+                continue;
+            }
+            if(command=="CUSTOM"){
+                Invoke(new MethodInvoker(delegate{
+                    AdditionalControls();
+                    Console.WriteLine("OK");
+                    Console.Out.Flush();
+                }));
+                continue;
+            }
+            if(command=="CUSTOM-READ"){
+                Invoke(new MethodInvoker(delegate{
+                    Console.WriteLine(Desktop.Encode(custom.Text)+"|"+period.SelectedIndex+"|"+(hints.Checked?1:0)+"|"+clicks);
+                    Console.Out.Flush();
+                }));
+                continue;
+            }
+            if(command=="SCREEN-BOUNDS"){
+                Invoke(new MethodInvoker(delegate{
+                    Rectangle r=Screen.FromControl(this).Bounds;
+                    Rectangle t=title.RectangleToScreen(title.ClientRectangle);
+                    Console.WriteLine(String.Join("|",new string[]{
+                        r.Width.ToString(),r.Height.ToString(),(t.Left-r.Left).ToString(),(t.Top-r.Top).ToString(),
+                        (t.Right-r.Left).ToString(),(t.Bottom-r.Top).ToString()
+                    }));
+                    Console.Out.Flush();
                 }));
                 continue;
             }
@@ -310,11 +377,18 @@ internal sealed class WindowProbe : Form
     [STAThread]
     public static int Main(string[] args)
     {
+        bool surface=args.Length==2 && args[0]=="surface";
+        if(surface)Galama.DisplayPreview.PhysicalPixels();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using(WindowProbe f=new WindowProbe(args.Length==1 && args[0]=="window",
-            args.Length==2 && args[0]=="external" ? args[1] : null))
+            surface || (args.Length==2 && args[0]=="external") ? args[1] : null))
         {
+            if(surface){
+                f.Opacity=1;
+                if(System.Diagnostics.Process.GetCurrentProcess().ProcessName=="PreviewProbe")
+                    f.Location=new Point(415,60);
+            }
             Application.Run(f);
             f.limit.Dispose();
             return f.code;

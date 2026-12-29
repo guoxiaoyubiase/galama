@@ -25,7 +25,7 @@ test('feedback only counts fixed labels for this conversation and retains unfini
   db.create(sid, 'sensitive-name', '机密标题', 'attention');
   db.create(sid, 'session', '机密名称', 'interrupted');
   db.create(db.space('其他对话'), 'session', '别的任务', 'interrupted');
-  const s = diagnostics(db, sid, '0.6.1');
+  const s = diagnostics(db, sid, '0.7.0');
   assert.match(s, /近 7 天 1 轮/);
   assert.match(s, /或等待处理 1 项/);
   assert.match(s, /ZCode 任务 · 已中断 × 1/);

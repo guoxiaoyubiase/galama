@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { isIP } from 'node:net';
 import { lookup } from 'node:dns/promises';
 import { publicPage } from '../shared/web-policy.mjs';
+import { sensitive } from '../shared/content.mjs';
+import { quoteAt, inspect as inspectDom } from './web-dom.mjs';
 import { ensure, InputError } from '../shared/spec.mjs';
 // Some Windows proxy resolvers return synthetic 198.18/15 answers for
 // public domains. Keep HTTPS hostname and Chromium certificate checks intact.
@@ -21,6 +23,19 @@ const routable = value => {
   }
   return isIP(value) === 6 && /^[23]/.test(value) && !/^2001:db8:/i.test(value);
 };
+function layoutReady(width, height) {
+  return new Promise(resolve => {
+    let count = 0,
+      matched = 0;
+    function check() {
+      if (Math.abs(innerWidth - width) <= 3 && Math.abs(innerHeight - height) <= 3) matched++;
+      else matched = 0;
+      if (matched >= 3 || ++count === 18) resolve(matched >= 3);
+      else requestAnimationFrame(check);
+    }
+    requestAnimationFrame(check);
+  });
+}
 const extract = String.raw`(()=>{
   if(document.querySelector('input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]'))
     return {title:'',body:'',links:[]};
@@ -37,22 +52,64 @@ const extract = String.raw`(()=>{
 })()`;
 // Both reading and interactive inspection share one restricted, disposable
 // browser policy. No frame inherits cookies, credentials or a host preload.
-export async function openPublic(
-  { BaseWindow, WebContentsView, session },
-  request,
-  signal,
-  validate = publicPage,
-) {
-  const url = validate(request.url),
-    { origin, hostname } = new URL(url);
+export async function openPublic(environment, request, signal, validate = publicPage) {
+  const url = validate(request.url);
+  const { hostname } = new URL(url);
   const site = await lookup(hostname, { all: true }).catch(() => []);
   ensure(site.length && site.every(x => routable(x.address)), '这个地址不是可访问的公开站点。');
+  return openSurface(environment, request, signal, url, validate);
+}
+
+// Selected by the native picker only. No file: navigation, directory grant,
+// imported assets, page scripts or network requests. Never accept a URL.
+export function openOffline(environment, html, mobile, signal) {
+  const url = 'https://galama-preview.invalid/';
+  return openSurface(
+    environment,
+    { mobile },
+    signal,
+    url,
+    next => {
+      ensure(next === url, '本机预览不允许跳转。');
+      return url;
+    },
+    html,
+  );
+}
+
+async function openSurface({ BaseWindow, WebContentsView, session }, request, signal, url, validate, html) {
   signal.throwIfAborted();
-  const context = session.fromPartition('galama-public-' + randomUUID(), { cache: false });
+  const { origin, hostname } = new URL(url);
+  const offline = html !== undefined;
+  const context = session.fromPartition('galama-page-' + randomUUID(), { cache: false });
   context.setPermissionRequestHandler((_wc, _permission, cb) => cb(false));
   context.setPermissionCheckHandler(() => false);
   context.on('will-download', event => event.preventDefault());
+  if (offline) {
+    const policy =
+      "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; frame-ancestors 'none'; base-uri 'none'; sandbox";
+    context.protocol.handle('https', request => {
+      if (request.url !== url || request.method !== 'GET') return new Response(null, { status: 403 });
+      return new Response(html, {
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Security-Policy': policy,
+          'Cache-Control': 'no-store',
+          'X-DNS-Prefetch-Control': 'off',
+          'Referrer-Policy': 'no-referrer',
+        },
+      });
+    });
+  }
+  let bound = offline;
+  const unbind = () => {
+    if (!bound) return;
+    bound = false;
+    context.protocol.unhandle('https');
+  };
   context.webRequest.onBeforeRequest((req, cb) => {
+    if (offline)
+      return cb({ cancel: req.resourceType !== 'mainFrame' || req.method !== 'GET' || req.url !== url });
     let allowed = false;
     try {
       if (req.method === 'GET' && new URL(req.url).origin === origin) {
@@ -62,7 +119,10 @@ export async function openPublic(
             (['stylesheet', 'font'].includes(req.resourceType) ||
               (req.resourceType === 'image' &&
                 /\.(?:png|jpe?g|webp|gif|ico|svg)$/i.test(new URL(req.url).pathname))) &&
-            !new URL(req.url).search;
+            (!new URL(req.url).search ||
+              (['stylesheet', 'font'].includes(req.resourceType) &&
+                /\.(?:css|woff2?|ttf)$/i.test(new URL(req.url).pathname) &&
+                /^\?(?:v|ver|version)=[\w.-]{1,48}$/.test(new URL(req.url).search)));
       }
     } catch {
       /* Block unsupported requests. */
@@ -75,33 +135,41 @@ export async function openPublic(
       if (/^(Cookie|Authorization|Referer)$/i.test(name)) delete headers[name];
     cb({ requestHeaders: headers });
   });
-  context.webRequest.onHeadersReceived((details, cb) => {
-    const headers = details.responseHeaders || {};
-    for (const name of Object.keys(headers))
-      if (/^(Set-Cookie|Refresh|Link)$/i.test(name)) delete headers[name];
-    const policy =
-      "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
-    if (details.resourceType === 'mainFrame') headers['Content-Security-Policy'] = [policy];
-    cb({ responseHeaders: headers });
-  });
-  const view = new WebContentsView({
-    webPreferences: {
-      session: context,
-      offscreen: true,
-      nodeIntegration: false,
-      contextIsolation: true,
-      sandbox: true,
-      webSecurity: true,
-      webviewTag: false,
-      navigateOnDragDrop: false,
-      backgroundThrottling: false,
-      devTools: false,
-      spellcheck: false,
-    },
-  });
+  if (!offline)
+    context.webRequest.onHeadersReceived((details, cb) => {
+      const headers = details.responseHeaders || {};
+      for (const name of Object.keys(headers))
+        if (/^(Set-Cookie|Refresh|Link)$/i.test(name)) delete headers[name];
+      const policy =
+        "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+      if (details.resourceType === 'mainFrame') headers['Content-Security-Policy'] = [policy];
+      cb({ responseHeaders: headers });
+    });
+  let view;
+  try {
+    view = new WebContentsView({
+      webPreferences: {
+        session: context,
+        offscreen: true,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+        webSecurity: true,
+        webviewTag: false,
+        navigateOnDragDrop: false,
+        backgroundThrottling: false,
+        devTools: false,
+        spellcheck: false,
+      },
+    });
+  } catch (error) {
+    unbind();
+    throw error;
+  }
   const web = view.webContents;
   // Responsive layout only. Keep the same isolated desktop browser and CSS pixel scale.
-  const size = request.mobile === true ? { width: 390, height: 844 } : { width: 1050, height: 780 };
+  const dimensions = mobile => (mobile ? { width: 390, height: 844 } : { width: 1050, height: 780 });
+  let size = dimensions(request.mobile === true);
   let owner,
     painted,
     pointer,
@@ -109,6 +177,20 @@ export async function openPublic(
     sequence = 0,
     ready = false,
     idle;
+  // Offscreen paint/capturePage can deliver one last image of the
+  // preceding viewport after setBounds. Never let it become the first
+  // frame (and therefore the dimensions) of a new video track. Fractional
+  // Windows scaling may round either dimension by one physical pixel.
+  function fits(image) {
+    if (!image || image.isEmpty()) return false;
+    const { width, height } = image.getSize();
+    return (
+      width > 0 &&
+      height > 0 &&
+      Math.abs(width * size.height - height * size.width) <=
+        3 * Math.max(width, height, size.width, size.height)
+    );
+  }
   function rest() {
     generation++;
     clearTimeout(idle);
@@ -129,13 +211,14 @@ export async function openPublic(
     owner.contentView.addChildView(view);
     web.setFrameRate(12);
     web.on('paint', (_event, _dirty, image) => {
-      if (ready && web.isPainting() && !image.isEmpty()) {
+      if (ready && web.isPainting() && fits(image)) {
         painted = image;
         sequence++;
       }
     });
     rest();
   } catch (error) {
+    unbind();
     if (!web.isDestroyed()) web.close({ waitForBeforeUnload: false });
     if (owner && !owner.isDestroyed()) owner.destroy();
     throw error;
@@ -154,6 +237,7 @@ export async function openPublic(
     // only webContents can let Electron reclaim the owner between steps.
     ready = false;
     rest();
+    unbind();
     if (!view.webContents.isDestroyed()) web.close({ waitForBeforeUnload: false });
     if (owner && !owner.isDestroyed()) owner.destroy();
   };
@@ -182,6 +266,49 @@ export async function openPublic(
     url,
     origin,
     hostname,
+    rest,
+    get mobile() {
+      return size.width === 390;
+    },
+    async resize(mobile) {
+      signal.throwIfAborted();
+      ready = false;
+      rest();
+      pointer = undefined;
+      size = dimensions(mobile);
+      owner.setContentSize(size.width, size.height);
+      view.setBounds({ x: 0, y: 0, ...size });
+      // An OSR surface can briefly scale the preceding layout into a
+      // correctly-sized bitmap. Wait for the resized page to actually paint.
+      web.startPainting();
+      try {
+        const valid = await this.inspect(
+          '(' + layoutReady.toString() + ')(' + size.width + ',' + size.height + ')',
+        );
+        ensure(valid, '网页布局尚未更新。请重新打开预览。');
+        // Frames come from a different clock (12 fps) than Chromium's
+        // compositor. Drain the in-flight paint before accepting the next.
+        await new Promise(resolve => {
+          const finish = () => {
+            web.removeListener('paint', onPaint);
+            clearTimeout(deadline);
+            resolve();
+          };
+          let seen = false;
+          const onPaint = (_event, _dirty, image) => {
+            if (!fits(image)) return;
+            if (seen) finish();
+            else seen = true;
+          };
+          const deadline = setTimeout(finish, 350);
+          web.on('paint', onPaint);
+          web.invalidate();
+        });
+        signal.throwIfAborted();
+      } finally {
+        rest();
+      }
+    },
     expose(point) {
       if (web.isDestroyed()) return;
       ready = true;
@@ -208,7 +335,7 @@ export async function openPublic(
             700,
           ).catch(() => null);
           if (epoch !== generation || !ready || web.isDestroyed()) return { waiting: true };
-          if (!painted && first && !first.isEmpty()) {
+          if (!painted && fits(first)) {
             painted = first;
             sequence++;
           }
@@ -216,14 +343,51 @@ export async function openPublic(
         }
       }
       if (since === sequence) return { same: true };
+      const { width, height } = painted.getSize();
       const image =
-        painted.getSize().width > size.width
-          ? painted.resize({ width: size.width, quality: 'good' })
-          : painted;
+        width === size.width && height === size.height
+          ? painted
+          : painted.resize({ ...size, quality: 'good' });
       const bytes = image.toJPEG(80);
       return bytes.length && bytes.length < 1024 * 1024
         ? { sequence, bytes, pointer }
         : { unavailable: true };
+    },
+    async browse(current, op, value) {
+      if (op === 'mobile' && typeof value === 'boolean') {
+        await this.resize(value);
+        this.expose();
+        return;
+      }
+      if (op === 'scroll' || op === 'find') {
+        const find = op === 'find';
+        ensure(
+          find
+            ? typeof value === 'string' && value.trim() && value.length <= 100 && !sensitive(value)
+            : ['上一屏', '下一屏', '页首', '页底'].includes(value),
+          '请使用 100 字以内的普通文字查找或滚动一屏。',
+        );
+        const literal = Buffer.from(value.trim(), 'utf8').toString('base64');
+        const result = await this.inspect(
+          '(' + inspectDom.toString() + ')(' + (find ? -2 : -3) + ',"' + literal + '",true)',
+        );
+        ensure(this.current() === current && result?.pointer, '没有找到可见的指定文字或网页已发生变化。');
+        this.expose(result.pointer);
+        return;
+      }
+      ensure(op === 'quote', '当前页面只支持预览、查找、滚动和引用文字。');
+      ensure(
+        Array.isArray(value) &&
+          [2, 4].includes(value.length) &&
+          value.every(x => Number.isFinite(x) && x >= 0 && x < 1),
+        '请在网页画面内选择。',
+      );
+      const word = await this.inspect('(' + quoteAt.toString() + ')(' + value.join(',') + ')');
+      ensure(
+        this.current() === current && typeof word === 'string' && word.length <= 320 && !sensitive(word),
+        '请点选一段普通的可见文字。',
+      );
+      return word;
     },
     article() {
       return this.inspect(extract);

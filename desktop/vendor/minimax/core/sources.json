@@ -118,5 +118,9 @@
   "feedback-report": {
     "source": "bunny/feedback-report.ts",
     "sha256": "6a1d804c2d36dd9f04512c52bf7eeeebd403923b1e59953a59cf22cf4e60bcb5"
+  },
+  "browser-state": {
+    "source": "browser-use/session-state.ts",
+    "sha256": "7a8766dfadc1bc7a3dbf824aa348b333b5bfa7df4a5f5ad75fa69a05f3e9f9c0"
   }
 }

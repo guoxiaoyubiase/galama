@@ -1,5 +1,10 @@
 // The main view is an opaque sandbox. It has no Node API or direct access to ZCode.
-if (window === window.top) throw new Error('请在 ZCode 窗口中打开。');
+export const desktopPet =
+  window === window.top &&
+  location.protocol === 'file:' &&
+  location.hash === '#desktop-pet' &&
+  location.pathname.endsWith('/out/renderer/galama/index.html');
+if (window === window.top && !desktopPet) throw new Error('请在 ZCode 窗口中打开。');
 const pipe = new MessageChannel(),
   pending = new Map(),
   listeners = new Map();
@@ -19,6 +24,7 @@ export const bridge = {
   files: (space, files) => request('files', { space, files }),
   onChange: fn => on('update', fn),
   onPick: fn => on('pick', fn),
+  onPet: fn => on('pet', fn),
   onDraft: fn => on('draft', fn),
   onTheme: fn => on('theme', fn),
 };

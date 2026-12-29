@@ -64,7 +64,7 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
   }
   if (name === 'tools') {
     const space = sid(),
-      { mode, mobile, byDefault } = state.tools;
+      { mode, mobile, desktop, byDefault } = state.tools;
     const option = (label, current, choices) => {
       const input = element('select');
       input.setAttribute('aria-label', label);
@@ -80,13 +80,17 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       'computer-use': '电脑操控',
       'browser-use': '网页操作',
     });
+    const preview = option('电脑操控实况', desktop ? 'screen' : 'window', {
+      window: '仅目标窗口',
+      screen: '整个屏幕 · 逐次确认',
+    });
     const layout = option('隔离网页预览', mobile ? 'mobile' : 'desktop', {
       desktop: '桌面 · 1050 × 780',
       mobile: '手机 · 390 × 844',
     });
     add(
       para(
-        '发出 @computer-use 或 @browser-use 后，这段对话会记住你的选择。手机尺寸只改变网页宽度，保留完整画面。',
+        '发出 @computer-use 或 @browser-use 后，这段对话会记住你的选择。跨程序时可写「在第一个窗口点击预览，再到第二个窗口点击查找」。整屏实况仅在本机显示。',
       ),
       rule(),
       section('本机对话'),
@@ -107,6 +111,7 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
               space,
               mode: use.value,
               mobile: layout.value === 'mobile',
+              desktop: preview.value === 'screen',
               byDefault: fallback.value === 'computer',
             });
             closePanel();
@@ -261,6 +266,10 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
   if (name === 'menu') {
     small('edit', '新对话', showPanel('conversation'));
     add(
+      row('computer', s.desktopPet ? '隐藏桌面 PET' : '显示桌面 PET', null, async () => {
+        await updateSettings({ desktopPet: !s.desktopPet });
+        closePanel();
+      }),
       row('chat', s.mini ? '隐藏迷你界面' : '显示迷你界面', null, async () => {
         await updateSettings({ mini: !s.mini });
         closePanel();
@@ -359,8 +368,15 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       row('code', 'ZCode 任务', '查看、接手或新建左侧任务', showPanel('sessions')),
       row('file', '选择技能', '输入 @ 或 $技能名 使用', showPanel('skills')),
       row('code', '命令与扩展', '斜杠命令、插件市场和项目 MCP 工具', showPanel('extensions')),
-      row('computer', '操作电脑', 'Computer Use · 看窗口实况，随时改口', () => ui.useSkill('computer-use')),
+      row('computer', '操作电脑', 'Computer Use · 窗口或整屏，随时改口', () => ui.useSkill('computer-use')),
       row('link', '操作网页', 'Browser Use · 看隔离浏览器的实时画面', () => ui.useSkill('browser-use')),
+      row('file', '预览本机网页', '只读 HTML · 离线显示，不运行脚本', async () => {
+        const space = sid();
+        if ((await act('localWeb', { space })) && sid() === space) {
+          closePanel();
+          await refresh();
+        }
+      }),
       row(
         'code',
         '操作动态网页',

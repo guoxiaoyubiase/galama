@@ -1,6 +1,7 @@
 import { showArt } from './art.js';
 import { jobIconOf, verifyInfo } from './work.js';
 import {
+  petScales,
   poses as poseNames,
   stateLabel,
   ongoing,
@@ -442,7 +443,15 @@ function settings(ui, { add }) {
   add(
     poses,
     choice('外观', 'theme', { system: '跟随 ZCode', light: '浅色', dark: '深色' }),
-    setting(s, updateSettings, 'mini', '迷你界面', '切到其他页面后显示', 'chat'),
+    setting(s, updateSettings, 'desktopPet', '桌面 PET', '跨屏拖动，最小化后仍能输入和停止', 'computer'),
+    ...(s.desktopPet
+      ? [
+          choice('桌面形象大小', 'petScale', petScales),
+          setting(s, updateSettings, 'petInertia', '拖动惯性', '快速松手时沿当前屏幕短距离滑动', 'computer'),
+          setting(s, updateSettings, 'petQuiet', '安静模式', '仅在操作电脑或网页时显示状态气泡', 'bell'),
+        ]
+      : []),
+    setting(s, updateSettings, 'mini', '迷你界面', '只在其他 ZCode 页面显示，与桌面 PET 二选一', 'chat'),
     row(
       'edit',
       '我的偏好',

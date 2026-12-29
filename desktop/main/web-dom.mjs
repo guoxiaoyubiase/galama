@@ -1,6 +1,6 @@
 // In the isolated browser world this closure receives only an integer
 // from the last view and a base64-encoded user literal. No page scripts.
-export function inspect(index, encoded) {
+export function inspect(index, encoded, manual = false) {
   const term = new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
   const clean = s => (s || '').replace(/\s+/gu, ' ').trim();
   const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
@@ -211,6 +211,7 @@ export function inspect(index, encoded) {
     pointer = point(anchor);
     if (!pointer) return null;
   }
+  if (manual) return { pointer };
   const nodes = [];
   for (const el of document.querySelectorAll('form input')) {
     const item = searchField(el);
@@ -242,4 +243,79 @@ export function inspect(index, encoded) {
     focused: focused?.slice(0, 3500),
     controls: nodes.map(({ label, kind, href, name }, key) => ({ key, label, kind, href, name })),
   };
+}
+
+// A manual click in a retained preview selects a quotation, never an
+// executable selector or a coordinate for another page. No input values.
+export function quoteAt(x, y, x2, y2) {
+  // Rectangles only exist while the user explicitly drags in quotation
+  // mode. Include visible text lines, never input values or hidden nodes.
+  if (x2 !== undefined) {
+    const left = Math.min(x, x2) * innerWidth,
+      right = Math.max(x, x2) * innerWidth;
+    const top = Math.min(y, y2) * innerHeight,
+      bottom = Math.max(y, y2) * innerHeight;
+    if (
+      document.querySelector(
+        'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]',
+      )
+    )
+      return;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    let words = '',
+      examined = 0;
+    for (let n = walker.nextNode(); n && ++examined <= 20000 && words.length < 320; n = walker.nextNode()) {
+      const el = n.parentElement;
+      if (
+        !n.data.trim() ||
+        !el ||
+        el.closest(
+          'input,textarea,select,form,[contenteditable],iframe,video,audio,script,style,template,[hidden],[aria-hidden=true]',
+        )
+      )
+        continue;
+      const r = el.getBoundingClientRect();
+      if (r.right <= left || r.bottom <= top || r.left >= right || r.top >= bottom) continue;
+      const style = getComputedStyle(el);
+      if (style.visibility !== 'visible' || style.opacity === '0') continue;
+      range.selectNodeContents(n);
+      for (const rect of range.getClientRects()) {
+        const px = Math.max(left, rect.left),
+          end = Math.min(right, rect.right);
+        const py = (rect.top + rect.bottom) / 2;
+        if (
+          px >= end ||
+          py < top ||
+          py >= bottom ||
+          !el.contains(document.elementFromPoint((px + end) / 2, py))
+        )
+          continue;
+        const first = document.caretRangeFromPoint(px + 0.25, py),
+          last = document.caretRangeFromPoint(end - 0.25, py);
+        if (first?.startContainer !== n || last?.startContainer !== n) continue;
+        const a = first.startOffset,
+          b = last.startOffset;
+        const text = n.data.slice(Math.min(a, b), Math.max(a, b)).trim();
+        if (text) words += (words ? ' ' : '') + text;
+      }
+    }
+    return words.replace(/\s+/gu, ' ').trim().slice(0, 320) || undefined;
+  }
+  const element = document.elementFromPoint(Math.floor(x * innerWidth), Math.floor(y * innerHeight));
+  if (
+    !element ||
+    element.closest('input,textarea,select,form,[contenteditable],iframe,video,audio,[aria-hidden=true]') ||
+    document.querySelector(
+      'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]',
+    )
+  )
+    return;
+  const block =
+    element.closest('a,p,li,h1,h2,h3,h4,h5,h6,summary,th,td,code,button,figcaption,blockquote') || element;
+  if (block.matches('html,body') || block.querySelector('form,input,textarea,select,[contenteditable]'))
+    return;
+  const words = block.innerText?.replace(/\s+/gu, ' ').trim();
+  if (!words || words.length > 2500) return;
+  return words.slice(0, 320);
 }

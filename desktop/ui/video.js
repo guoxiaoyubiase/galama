@@ -3,7 +3,7 @@
 import { $, element, icon, span, svg } from './dom.js';
 import { act } from './bridge.js';
 
-export function createViewer(jobAction) {
+export function createViewer(jobAction, toolbar) {
   const box = $('screen'),
     shell = $('shell');
   const title = span(''),
@@ -13,6 +13,7 @@ export function createViewer(jobAction) {
     text = span('正在连接画面…');
   const pointer = element('span', 'videoPointer', svg('cursor'));
   const picture = element('div', 'picture', canvas, video, pointer);
+  const deskTools = toolbar?.(picture);
   const stage = element('div', 'stage', text, picture);
   video.muted = true;
   video.autoplay = true;
@@ -41,10 +42,8 @@ export function createViewer(jobAction) {
     restart();
   });
   const stop = icon('stop', '停止阅读', () => jobAction(job, 'stop'));
-  box.append(
-    element('div', 'videoHead', title, caption, element('small', '', '仅本机'), stop, zoom, fold),
-    stage,
-  );
+  const head = element('div', 'videoHead', title, caption, element('small', '', '仅本机'), stop, zoom, fold);
+  box.append(head, ...(deskTools ? [deskTools.bar] : []), stage);
 
   function toggle(button, name, label, on) {
     button.replaceChildren(svg(name));
@@ -181,13 +180,22 @@ export function createViewer(jobAction) {
     active = null;
     restart();
   });
-  return ({ preview, control, jobs }) => {
+  return ({ preview, control, jobs, desk }) => {
+    if (deskTools) {
+      // During a takeover use the existing header. Toggling pause must
+      // never zoom the stream or change the mapping of a pointer.
+      const inside = preview?.target === 'browser' && !!control?.manual;
+      const row = inside ? head : box;
+      if (deskTools.bar.parentNode !== row) row.insertBefore(deskTools.bar, inside ? caption : stage);
+      deskTools.render(preview, desk, control);
+    }
     job = preview && jobs.find(j => j.id === preview.id);
     const previous = action;
-    action = preview && ['window', 'notepad'].includes(preview.target) ? control : undefined;
+    action = preview && ['window', 'desktop', 'notepad'].includes(preview.target) ? control : undefined;
     if (preview?.token !== active?.token) {
+      const sameGroup = active && active.id === preview?.id && active.target === preview.target;
       active = preview;
-      folded = large = false;
+      if (!sameGroup) folded = large = false;
       box.hidden = !active;
       box.dataset.frames = '0';
       layout();
@@ -207,14 +215,22 @@ export function createViewer(jobAction) {
     }
     if (!active) return;
     const read = active.target === 'read';
-    title.textContent = read
-      ? '网页阅读'
-      : active.target === 'embedded'
-        ? 'ZCode 内置浏览器'
-        : active.target === 'browser'
-          ? '浏览器实况'
-          : '窗口实况';
-    caption.textContent = control?.lastAction || job?.note || '';
+    title.textContent =
+      active.target === 'retained'
+        ? desk?.local
+          ? '本机网页'
+          : '当前网页'
+        : read
+          ? '网页阅读'
+          : active.target === 'embedded'
+            ? 'ZCode 内置浏览器'
+            : active.target === 'browser'
+              ? '浏览器实况'
+              : active.target === 'desktop'
+                ? '整屏实况'
+                : '窗口实况';
+    caption.textContent =
+      active.target === 'retained' ? desk?.title || '' : control?.lastAction || job?.note || '';
     caption.title = caption.textContent;
     stop.hidden = !read || !job;
   };
