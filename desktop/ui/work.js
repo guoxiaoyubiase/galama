@@ -2,6 +2,10 @@ import { previewTable } from './format.js';
 import { element, svg, actions, btn, row, dateStamp, size } from './dom.js';
 const jobIcon = {
   assignment: 'code',
+  routine: 'time',
+  compose: 'file',
+  computer: 'computer',
+  report: 'activity',
   document: 'file',
   research: 'search',
   launch: 'computer',
@@ -12,9 +16,11 @@ const jobIcon = {
   schedule: 'time',
   turn: 'chat',
 };
-import { states, ongoing, scheduled } from '../shared.mjs';
+import { states, ongoing, scheduled } from '../shared/labels.mjs';
 const jobIconOf = j =>
-  jobIcon[j.kind] || { browse: 'link', forget: 'memory', manage: 'time', digest: 'file' }[j.kind] || 'activity';
+  jobIcon[j.kind] ||
+  { browse: 'link', forget: 'memory', manage: 'time', digest: 'file' }[j.kind] ||
+  'activity';
 
 function createCards({ openPanel, jobAction }) {
   function fileCard(f) {
@@ -44,19 +50,45 @@ function createCards({ openPanel, jobAction }) {
     if (j.state === 'waiting') {
       opts.push(button('approve', j.kind === 'schedule' ? '按计划查询' : '确认执行', 'check', 'primary'));
       opts.push(button('stop', '取消'));
-    } else if (ongoing(j)) opts.push(button('stop', '停止', 'stop'));
-    else if (scheduled(j)) {
+    } else if (ongoing(j)) {
+      if (j.obstacle)
+        opts.push(btn('查看前一步', 'activity', () => openPanel('detail', { id: j.obstacle }), 'primary'));
+      if (j.kind === 'assignment' && !j.obstacle) opts.push(button('pause', '暂停', 'pause'));
+      opts.push(button('stop', '停止', 'stop'));
+    } else if (scheduled(j)) {
       opts.push(j.state === 'paused' ? button('continue', '继续', 'play') : button('pause', '暂停', 'pause'));
-      if (!compact) opts.push(button('stop', '结束跟进', null, 'danger'));
+      if (!compact)
+        opts.push(button('stop', j.kind === 'assignment' ? '停止任务' : '结束跟进', null, 'danger'));
     } else if (['failed', 'interrupted', 'stopped'].includes(j.state) && j.kind !== 'legacy') {
       opts.push(button('retry', '重试', 'rotate'));
     }
+    if (j.canRecheck) opts.unshift(button('recheck', '单独复核', 'check', 'primary'));
+    if (!j.question && j.state === 'attention' && ['assignment', 'computer', 'browse'].includes(j.kind))
+      opts.push(button('retry', '重新派发', 'rotate'));
+    if (j.state === 'attention' && j.kind === 'compose') opts.push(button('retry', '重新汇总', 'rotate'));
     if (j.kind === 'reminder' && ['scheduled', 'done'].includes(j.state))
       opts.push(button('snooze', '15 分钟后提醒', 'time'));
+    if (j.kind === 'assignment' && j.question)
+      opts.unshift(btn('回答问题', 'reply', () => openPanel('handoff', { job: j }), 'primary'));
+    else if (
+      !compact &&
+      j.kind === 'assignment' &&
+      ['running', 'checking', 'queued', 'paused', 'blocked', 'attention', 'interrupted', 'failed'].includes(
+        j.state,
+      )
+    )
+      opts.push(btn('换任务接手', 'reply', () => openPanel('handoff', { job: j }), 'pill'));
     if (opts.length) return actions(...opts);
   }
   function jobTitle(j) {
-    const extra = scheduled(j) && j.at ? dateStamp(j.at) : ongoing(j) ? j.note : '';
+    const extra =
+      scheduled(j) && j.at
+        ? dateStamp(j.at)
+        : ongoing(j) && j.state !== 'blocked'
+          ? j.note
+          : j.obstacle
+            ? j.note
+            : '';
     return [states[j.state], extra].filter(Boolean).join(' · ');
   }
   function jobCard(j) {

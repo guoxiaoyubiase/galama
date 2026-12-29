@@ -12,7 +12,7 @@ from zipfile import ZipFile
 ROOT = Path(__file__).resolve().parents[2]
 BRIDGE = """
 import { readFileSync } from 'node:fs';
-import { encode } from './desktop/lib/documents.js';
+import { encode } from './desktop/host/documents.mjs';
 const [kind, data] = JSON.parse(readFileSync(0, 'utf8'));
 process.stdout.write(encode(kind, data).toString('base64'));
 """

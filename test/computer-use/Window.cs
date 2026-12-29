@@ -1,0 +1,178 @@
+// A private WinForms fixture. No mouse, keyboard, system Notepad, live
+// desktop selection, document or pre-existing process is touched.
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Diagnostics;
+using System.Threading;
+using System.Windows.Automation;
+using System.Windows.Forms;
+
+internal sealed class WindowProbe : Form
+{
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    private static extern IntPtr CreateWindowEx(int extra,string cls,string name,int style,int x,int y,int w,int h,
+        IntPtr parent, IntPtr menu, IntPtr instance, IntPtr data);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int capacity);
+    [DllImport("user32.dll")]
+    private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam);
+    private readonly TextBox title = new TextBox(), body = new TextBox(), stale = new TextBox();
+    private readonly Button preview = new Button(), deny = new Button(), noChange = new Button();
+    private readonly TabControl tabs = new TabControl();
+    private readonly Label status = new Label();
+    private volatile int clicks;
+    private int code = 1;
+    private readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer();
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    private WindowProbe(bool controlled)
+    {
+        Text = "Galama window test";
+        StartPosition = FormStartPosition.Manual;
+        Location = new Point(20,20);
+        FormBorderStyle = FormBorderStyle.FixedToolWindow;
+        ClientSize = new Size(350,340);
+        Opacity = 0.01;
+        ShowInTaskbar = false;
+        title.AccessibleName="标题";
+        body.AccessibleName="内容";
+        stale.AccessibleName="主题";
+        stale.Text="private old entry";
+        preview.Text="预览";
+        noChange.Text="查找";
+        deny.Text="忽略";
+        status.Text="尚未预览";
+        preview.Click+=delegate {clicks++;status.Text="预览完成";};
+        noChange.Click+=delegate {clicks++;};
+        deny.Click+=delegate {clicks+=99;};
+        int y=6;
+        foreach (Control c in new Control[]{title,body,stale,preview,noChange,deny,status})
+        {
+            c.SetBounds(4,y,295,27);
+            Controls.Add(c);
+            y+=31;
+        }
+        tabs.SetBounds(5,250,308,65);
+        tabs.TabPages.Add("概览");
+        tabs.TabPages.Add("详情");
+        tabs.TabPages.Add("忽略");
+        Controls.Add(tabs);
+        limit.Interval=controlled ? 150000 : 15000;
+        limit.Tick+=delegate {Close();};
+        Shown+=delegate {
+            IntPtr first=title.Handle;
+            limit.Start();
+            Thread t = new Thread(new ThreadStart(delegate {Test(first,controlled);}));
+            t.IsBackground=true;
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
+        };
+    }
+
+    private static int Pick(string line, string label)
+    {
+        string[] fields = line.Split('|');
+        for(int i=1; i<fields.Length;i++) if(fields[i].EndsWith(":"+Desktop.Encode(label))) return i-1;
+        throw new Exception("control missing: "+label+" "+line);
+    }
+
+    private static void Reject(MethodInvoker action)
+    {
+        try { action(); }
+        catch(InvalidOperationException) { return; }
+        throw new Exception("stale or protected action accepted");
+    }
+
+    private void Test(IntPtr first,bool controlled)
+    {
+        try
+        {
+            AutomationElement main = AutomationElement.FromHandle(first);
+            WindowTarget w = new WindowTarget(main);
+            if(controlled)
+            {
+                // The production protocol, bound exclusively to the form we
+                // just created. Never sample a pointer or look up other windows.
+                Console.WriteLine("COUNTDOWN");
+                Console.Out.Flush();
+                Desktop.Operate(w);
+                return;
+            }
+            string available = w.Observe();
+            if(available.Contains(Desktop.Encode("主题")) || available.Contains(Desktop.Encode("忽略")) ||
+               available.Contains(Desktop.Encode("private old entry"))) throw new Exception("foreign data disclosed");
+            string switched = w.Perform(Pick(available,"详情"),"");
+            if(switched.Contains(Desktop.Encode("详情")) || !switched.Contains(Desktop.Encode("概览")))throw new Exception("selection not verified");
+            Invoke(new MethodInvoker(delegate {if(tabs.SelectedIndex!=1)throw new Exception("tab state mismatch");}));
+            string one = w.Perform(Pick(switched,"标题"),"小狐娘");
+            string two = w.Perform(Pick(one,"内容"),"窗口测试");
+            string three = w.Perform(Pick(two,"预览"),"");
+            if(clicks!=1 || three.Contains(Desktop.Encode("预览"))) throw new Exception("click not verified");
+            if(w.Perform(Pick(three,"查找"),"")!="UNCHANGED" || clicks!=2) throw new Exception("false success");
+            IntPtr blank = IntPtr.Zero;
+            Invoke(new MethodInvoker(delegate {
+                // Like Notepad, allow text beyond the visible edit area.
+                blank=CreateWindowEx(0,"EDIT","",0x500000C4,4,230,290,95,Handle,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero);
+            }));
+            using(Process self=Process.GetCurrentProcess())
+            {
+                BlankDraft fresh = new BlankDraft(AutomationElement.FromHandle(blank),self);
+                fresh.Write("第一行\n第二行");
+                Reject(delegate { fresh.Write("extra"); });
+                Reject(delegate { new BlankDraft(AutomationElement.FromHandle(blank),self); });
+            }
+            Invoke(new MethodInvoker(delegate {
+                StringBuilder text = new StringBuilder(300);
+                GetWindowText(blank,text,text.Capacity);
+                if(title.Text!="小狐娘" || body.Text!="窗口测试" || stale.Text!="private old entry" ||
+                   text.ToString()!="第一行\r\n第二行") throw new Exception("failed readback");
+                if(SendMessage(blank,0x00B8,IntPtr.Zero,IntPtr.Zero)==IntPtr.Zero)
+                    throw new Exception("draft not marked modified");
+                title.Clear();
+                DestroyWindow(blank);
+            }));
+            WindowTarget second = new WindowTarget(main);
+            int id = Pick(second.Observe(),"标题");
+            string changed = second.Perform(id,"本机填写");
+            Invoke(new MethodInvoker(delegate { title.Text="用户更改了已填框"; }));
+            Reject(delegate { second.Perform(Pick(changed,"预览"),""); });
+            Invoke(new MethodInvoker(delegate { title.Clear(); }));
+            second = new WindowTarget(main);
+            id = Pick(second.Observe(),"标题");
+            Invoke(new MethodInvoker(delegate { title.Text="手动修改"; }));
+            Reject(delegate { second.Perform(id,"过期"); });
+            Invoke(new MethodInvoker(delegate {
+                if(title.Text!="手动修改") throw new Exception("overwritten");
+                title.PasswordChar='*';
+            }));
+            Invoke(new MethodInvoker(delegate { first=title.Handle; }));
+            Reject(delegate { new WindowTarget(AutomationElement.FromHandle(first)).Observe(); });
+            Invoke(new MethodInvoker(delegate { title.PasswordChar='\0'; title.Clear(); first=title.Handle; }));
+            main=AutomationElement.FromHandle(first);
+            WindowTarget third = new WindowTarget(main);
+            id=Pick(third.Observe(),"标题");
+            Invoke(new MethodInvoker(delegate { Text="重命名"; }));
+            Reject(delegate { third.Perform(id,"不要写"); });
+            code=0;
+        }
+        catch(Exception e) {Console.Error.WriteLine(e.ToString());code=1;}
+        finally {BeginInvoke(new MethodInvoker(Close));}
+    }
+
+    [STAThread]
+    public static int Main(string[] args)
+    {
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        using(WindowProbe f=new WindowProbe(args.Length==1 && args[0]=="window"))
+        {
+            Application.Run(f);
+            f.limit.Dispose();
+            return f.code;
+        }
+    }
+}

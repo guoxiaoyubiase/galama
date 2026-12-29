@@ -16,6 +16,7 @@ html.mini,
 .mini #badge,
 .mini #alert,
 .mini #jump,
+.mini #unread,
 .mini #context,
 .mini:not(.writing) #bottom {
   display: none !important;

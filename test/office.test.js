@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { encode, table } from '../desktop/lib/documents.js';
-import { address as canonical } from '../desktop/lib/policy.js';
+import { encode, table, copiedRowIssue } from '../desktop/host/documents.mjs';
+import { address as canonical } from '../desktop/shared/policy.mjs';
 
 test('only canonical named HTTPS URLs, no ambiguous protocols, whitespace, accounts or local addresses', () => {
   for (const address of [
@@ -49,4 +49,30 @@ test('sheet delimiters, literal data and safe XML are preserved', () => {
   assert.doesNotMatch(xml, /<f>|vbaProject|TargetMode="External"/);
   assert.equal(encode('note', '测试\n🙂').toString(), '\ufeff测试\r\n🙂');
   assert.match(encode('word', '标题\n\t正文 & <内容>').toString(), /<w:tab\/>.*正文 &amp; &lt;内容&gt;/);
+});
+
+test('literal sheets compare complete names, codes and row associations against the referenced project', () => {
+  const projects = ['东海软件 001', '北海软件 029'].map(source => ({
+    referenceDocuments: [{ source, hashVerified: true }],
+  }));
+  const rows = [
+    ['名称', '编号'],
+    ['东海软件', '001'],
+    ['北海软件', '029'],
+  ];
+  const expected = rows.slice(1).map((values, i) => ({ values, item: i + 1 }));
+  assert.equal(copiedRowIssue(rows, projects, expected), undefined);
+  assert.equal(copiedRowIssue([rows[0], rows[2], rows[1]], projects, expected), undefined);
+  for (const invalid of [
+    [['东海', '001'], rows[2]],
+    [['东海软件', '1'], rows[2]],
+    [
+      ['东海软件', '029'],
+      ['北海软件', '001'],
+    ],
+    [rows[1], rows[1]],
+    [rows[2]],
+  ])
+    assert.ok(copiedRowIssue([rows[0], ...invalid], projects, expected));
+  assert.ok(copiedRowIssue(rows, projects, [expected[1], { ...expected[0], item: 2 }]));
 });

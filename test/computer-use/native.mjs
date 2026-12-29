@@ -1,5 +1,5 @@
 // Run explicitly on a Windows development machine. No external windows are addressed.
-import { toolchain, Native } from '../../desktop/lib/native.js';
+import { toolchain, Native } from '../../desktop/host/native.mjs';
 import { execFile } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';

@@ -1,6 +1,8 @@
+import { needed, permissions } from '../shared/labels.mjs';
 import { loadArt } from './art.js';
 import { createMini } from './mini.js';
 import { createThread } from './thread.js';
+import { trackReading } from './reading.js';
 import { updateProfile } from './profile.js';
 import { panes } from './panels.js';
 import { dialogContents } from './dialogs.js';
@@ -15,7 +17,11 @@ function referenceLink(ref) {
       if (ref.file) return openPanel('preview', { id: ref.file });
       if (ref.job) return openPanel('detail', { id: ref.job });
       const target = $('thread').querySelector('[data-n="' + ref.message + '"]');
-      if (!target) return toast('请从菜单里搜索这条较早的消息。');
+      if (!target) {
+        if (!ref.message) return toast('没有找到原消息。');
+        ui.seek(sid(), ref.message);
+        return refresh();
+      }
       target.scrollIntoView({ block: 'center' });
       target.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 400 });
     },
@@ -24,8 +30,17 @@ function referenceLink(ref) {
   b.title = ref.title;
   return b;
 }
-async function jobAction(j, name) {
-  await act(name, { id: j.id, rev: j.rev });
+async function jobAction(j, name, confirmed = false) {
+  if (name === 'recheck' && !confirmed)
+    return ask(
+      '单独复核',
+      '核对「' +
+        j.title +
+        '」原有文件和来源，再交给管家复核一次，会使用模型额度。不重新派发 ZCode，也不运行测试或自动返工。',
+      () => jobAction(j, name, true),
+      '开始复核',
+    );
+  await act(name, { id: j.id, rev: j.rev, confirm: confirmed });
   if (name === 'retry') {
     closePanel();
     toast('已重新安排，请查看对话。');
@@ -47,7 +62,8 @@ let state,
   lastSpace = '',
   queued = false,
   fetching = false,
-  page = 90;
+  cursor,
+  scrollTo;
 let sending = false,
   composing = false,
   pickCount = 0;
@@ -162,6 +178,7 @@ function hideRail() {
   expanded = false;
   railOpen();
   if (bottom) end();
+  reading?.();
   setFocus();
 }
 async function refreshRail(force = false) {
@@ -179,6 +196,11 @@ async function refreshRail(force = false) {
     state.uploads?.map(f => f.id),
     state.settings,
     state.memories.length,
+    state.pinned,
+    state.lines,
+    state.projects,
+    state.remote,
+    state.permission,
   ]);
   if (!force && key === railKey) return;
   railKey = key;
@@ -199,9 +221,35 @@ async function quote(ref, space = sid()) {
 }
 function context() {
   const { space, settings: s } = state;
+  const policy = $('permission');
+  policy.hidden = !!mini;
+  policy.title = '授权模式 · ' + permissions[state.permission][0];
+  policy.toggleAttribute('data-explicit', state.permission !== 'follow');
   const items = [];
   if (space.title !== '小狐娘') items.push(btn(space.title, 'chat', () => openPanel('menu'), 'chip'));
-  if (space.root) items.push(btn(space.root, 'folder', () => openPanel('project'), 'chip'));
+  const pinned = state.lines.find(x => x.id === state.pinned);
+  if (pinned)
+    items.push(
+      btn(pinned.name, 'folder', () => openPanel('line', { id: pinned.id }), 'chip'),
+      icon('x', '取消固定事项', async () => {
+        await act('pin', { space: space.id, id: '' });
+        await refresh();
+      }),
+    );
+  if (space.root)
+    items.push(
+      btn(
+        state.projects.length > 1 ? state.projects.length + ' 个项目' : space.root,
+        'folder',
+        () => openPanel('project'),
+        'chip',
+      ),
+    );
+  const pending = state.jobs.filter(needed);
+  if (state.remote?.phase === 'request')
+    items.push(btn('配对请求', 'bell', () => openPanel('remote'), 'chip decisionChip'));
+  if (pending.length)
+    items.push(btn(pending.length + ' 项待处理', 'bell', () => openPanel('decisions'), 'chip decisionChip'));
   if (s.pause) items.push(btn('恢复后台', 'play', () => updateSettings({ pause: false }), 'chip'));
   if (!s.proactive && !s.pause)
     items.push(btn('开启跟进', 'bell', () => updateSettings({ proactive: true }), 'chip'));
@@ -226,12 +274,22 @@ async function refresh() {
   try {
     do {
       queued = false;
-      const data = await act('snapshot', { count: page });
+      const position = cursor;
+      const data = await act('snapshot', {
+        count: 90,
+        cursor: position,
+        fileCount: showFiles,
+        pastCount: showPast,
+      });
+      if (position !== cursor) {
+        queued = true;
+        continue;
+      }
       const changed = data.space.id !== lastSpace;
       if (changed) {
         lastSpace = data.space.id;
         area.value = data.draft ?? '';
-        page = 90;
+        if (cursor?.space !== lastSpace) cursor = null;
       }
       if (changed || data.attachment?.id !== attachment?.id) {
         attachment = data.attachment;
@@ -251,17 +309,35 @@ async function refresh() {
         mini.render(data);
         continue;
       }
+      if (data.openDetail?.message) {
+        if (data.openDetail.space === sid() && Number.isSafeInteger(data.openDetail.message)) {
+          ui.seek(sid(), data.openDetail.message);
+          queued = true;
+          continue;
+        }
+        data.openDetail = null;
+      }
       railOpen();
       context();
       conversation(ui, changed);
+      if (scrollTo?.space === sid() && scrollTo === position) {
+        const target = $('thread').querySelector('[data-n="' + scrollTo.n + '"]');
+        if (target) {
+          const match = scrollTo.where === 'match';
+          target.scrollIntoView({ block: match ? 'center' : scrollTo.where === 'older' ? 'end' : 'start' });
+          if (match) target.animate([{ opacity: 0.3 }, { opacity: 1 }], { duration: 480 });
+        }
+        scrollTo = null;
+      }
       profile();
       resize();
       if (data.openDetail)
         await showRail('activity', data.openDetail === 'activity' ? undefined : data.openDetail);
       await refreshRail();
+      reading?.();
       if (changed && !sheet.open) setFocus();
       if (panel && sheet.open) {
-        if (['detail', 'memory'].includes(panel.name)) await renderPanel(panel, true);
+        if (['detail', 'memory', 'decisions', 'remote'].includes(panel.name)) await renderPanel(panel, true);
       }
     } while (queued);
   } finally {
@@ -278,10 +354,14 @@ async function send() {
     return;
   }
   sending = true;
+  cursor = scrollTo = null;
   resize();
   try {
     const a = attachment;
-    await act('send', { goal, space, attachment: a?.id, reference: state.reference });
+    if (!a && /^\/new-(bunny|galama)$/.test(goal)) {
+      await act('reset', { space });
+      await act('draft', { space, text: '' });
+    } else await act('send', { goal, space, attachment: a?.id, reference: state.reference });
     if (sid() === space) {
       if (area.value === message) area.value = '';
       if (a === attachment) {
@@ -316,6 +396,19 @@ const titles = {
   quiet: '免打扰',
   add: '添加',
   project: '关联项目',
+  catalog: '从 ZCode 选择',
+  skills: '选择技能',
+  permission: '授权模式',
+  usage: '最近 30 天的模型用量',
+  remote: '远程协作',
+  decisions: '待处理',
+  handoff: '交接任务',
+  plans: '定时任务',
+  moveDelivery: '调整所属事项',
+  lines: '我的事项',
+  line: '事项详情',
+  editLine: '编辑事项',
+  models: '模型搭配',
   conversation: '新对话',
   ask: '请确认',
   pick: '操作电脑',
@@ -455,17 +548,26 @@ function setup() {
   $('right').append(more, toggle);
   if (!mini) $('profile').onclick = showPanel('activity');
   $('jump').append(svg('jump'));
-  $('jump').onclick = end;
+  $('jump').onclick = safely(async () => {
+    if (cursor) {
+      cursor = scrollTo = null;
+      await refresh();
+    }
+    end();
+  });
   $('plus').append(svg('plus'));
   $('plus').onclick = mini ? safely(() => act('attach', { space: sid() })) : showPanel('add');
+  $('permission').append(svg('shield'));
+  $('permission').onclick = showPanel('permission');
   $('send').onclick = safely(send);
-  hist.onscroll = () => ($('jump').hidden = nearBottom());
+  hist.onscroll = () => ($('jump').hidden = nearBottom() && !state?.paging?.newer);
   function draft() {
     if (state && !composing) act('draft', { space: sid(), text: area.value }).catch(() => {});
   }
   area.oninput = () => {
     resize();
     draft();
+    if (!mini && area.value === '@' && !composing && !sheet.open) openPanel('skills');
   };
   bridge.onDraft(({ space, text }) => {
     if (state && space === sid() && !composing && area.value !== text) {
@@ -573,17 +675,20 @@ function profile() {
   updateProfile(state, theme, activePose, poseUntil, myTurns);
 }
 const ui = {
+  useSkill(name) {
+    area.value = '@' + name + ' ' + area.value.replace(/^@[\w-]*\s*/, '');
+    area.oninput();
+    closePanel();
+    area.focus();
+  },
   get state() {
     return state;
   },
   get panel() {
     return panel;
   },
-  get page() {
-    return page;
-  },
-  set page(n) {
-    page = n;
+  seek(space, n, where = 'match') {
+    cursor = scrollTo = n ? { space, n, where } : null;
   },
   get pick() {
     return pick;
@@ -605,14 +710,14 @@ const ui = {
   },
   morePast() {
     showPast += 30;
-    return refreshRail();
+    return refresh();
   },
   moreFiles() {
     showFiles += 24;
-    return refreshRail();
+    return refresh();
   },
-  more() {
-    page = Math.min(400, page + 80);
+  more(later = false) {
+    ui.seek(sid(), state.messages.at(later ? -1 : 0)?.n, later ? 'later' : 'older');
     return refresh();
   },
   celebrate() {
@@ -642,6 +747,7 @@ const ui = {
   end,
   hist,
 };
+const reading = mini ? null : trackReading(ui);
 safely(async () => {
   await loadArt();
   setup();

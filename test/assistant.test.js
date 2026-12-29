@@ -1,16 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { setImmediate as advance } from 'node:timers/promises';
-import { Assistant } from '../desktop/assistant.mjs';
-import { Store, digest } from '../desktop/store.mjs';
-import { admit, sameProject } from '../desktop/queue.mjs';
-import { checkRevision, evidenceBudget } from '../desktop/zcode.mjs';
-import { materialize } from '../desktop/actions.mjs';
-import { follow } from '../desktop/follow.mjs';
-import { applyFile } from '../desktop/files.mjs';
+import { timing, firstOccurrence, nextOccurrence, periodText } from '../desktop/host/schedule.mjs';
+import { trackActivity } from '../desktop/host/activity.mjs';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { digest } from '../desktop/shared/content.mjs';
+import { Store } from '../desktop/host/store.mjs';
+import { admit, sameProject } from '../desktop/host/queue.mjs';
+import { checkRevision, evidenceBudget } from '../desktop/host/zcode.mjs';
+import { materialize } from '../desktop/host/actions.mjs';
+import { inbound, privateReplies, deliveryStatus } from '../desktop/host/remote.mjs';
+import { ownerMessage, returnSummaries } from '../desktop/window/direct.mjs';
+import { follow } from '../desktop/host/follow.mjs';
+import { applyFile } from '../desktop/host/files.mjs';
 
 async function workspace(t, close) {
   const base = await realpath(tmpdir());
@@ -40,17 +45,17 @@ async function settle(app) {
   assert.fail('Background work did not settle');
 }
 
-test('the chat lane remains free for one turn, at most three background jobs, FIFO among eligible jobs', () => {
+test('the chat lane remains free for one turn, at most three background jobs, FIFO among eligible jobs', async () => {
   const a = work('D:\\Book'),
     b = work('D:\\Other'),
     c = work('E:\\Other'),
     d = work('D:\\Archive');
-  assert.deepEqual(admit([a, b, c, d, turn, turn], [], false), [a, b, c, turn]);
-  assert.deepEqual(admit([c, turn, d], [a, b], false), [c, turn]);
-  assert.deepEqual(admit([a, b, turn, turn], [], true), [turn]);
-  assert.deepEqual(admit([a, b, turn], [turn], true), []);
+  assert.deepEqual(await admit([a, b, c, d, turn, turn], [], false), [a, b, c, turn]);
+  assert.deepEqual(await admit([c, turn, d], [a, b], false), [c, turn]);
+  assert.deepEqual(await admit([a, b, turn, turn], [], true), [turn]);
+  assert.deepEqual(await admit([a, b, turn], [turn], true), []);
 });
-test('case aliases and nested roots serialize, siblings and independent scratch spaces stay independent', () => {
+test('case aliases and nested roots serialize, siblings and independent scratch spaces stay independent', async () => {
   const root = work('D:\\Work\\Book');
   assert.ok(sameProject(root, work('d:/work/BOOK/', 'other')));
   assert.ok(sameProject(root, work('D:\\Work\\Book\\source', 'other')));
@@ -61,7 +66,7 @@ test('case aliases and nested roots serialize, siblings and independent scratch 
   assert.ok(sameProject(work(null, 'A'), work(null, 'A')));
   const sub = work('D:\\Work\\Book\\文档'),
     sibling = work('d:\\work\\Book2');
-  assert.deepEqual(admit([root, sub, sibling], [], false), [root, sibling]);
+  assert.deepEqual(await admit([root, sub, sibling], [], false), [root, sibling]);
 });
 test('live scheduler reserves a cancelled worker until cleanup while another project and chat make progress', async t => {
   const started = [],
@@ -138,6 +143,39 @@ test('restart marks running work interrupted once, does not re-open an app, and 
   await assert.rejects(app.act(approve), /已有变化/);
   assert.equal(launches, 1);
 });
+test('read receipts require a foreground chat, correct space and exact displayed job revision', async t => {
+  const dir = await workspace(t, () => app.close());
+  const app = new Assistant({ dir, luna: {}, now: () => 10000 });
+  const { db } = app;
+  const space = db.pref('current');
+  const last = db.say(space, 'assistant', '别的结果');
+  const id = db.create(space, 'assignment', '核对', 'waiting', {}).id;
+  const n = db.say(space, 'assistant', '待批准', id);
+  const view = () =>
+    app
+      .snapshot(space)
+      .messages.filter(m => m.unreadRev != null)
+      .map(m => [m.n, m.ts, m.unreadRev]);
+  const [second, first] = view();
+  const ack = (...seen) => app.act({ action: 'seen', space, seen });
+  assert.equal(first[0], n);
+  assert.equal(second[0], last);
+  assert.equal(await ack(first), false);
+  app.runtime.visibility(true, space);
+  assert.equal(await ack(second), true);
+  assert.equal(app.snapshot().spaces.find(s => s.id === space).firstUnread, n);
+  assert.equal(await ack(second), false);
+  const running = db.change(db.job(id), 'running', '执行中');
+  db.finish(running, 'done', '已交付');
+  assert.equal(view()[0][0], n);
+  assert.equal(view()[0][1], first[1]);
+  assert.notEqual(view()[0][2], first[2]);
+  assert.equal(await ack(first), false);
+  assert.equal(app.snapshot().unread, 1);
+  assert.equal(await ack(...view()), true);
+  assert.equal(app.snapshot().unread, 0);
+});
+
 test('missed reminders deliver just once across reopening and unread status is scoped to the conversation', async t => {
   const dir = await workspace(t, () => app.close());
   let now = new Date(2026, 10, 20, 14).getTime();
@@ -157,9 +195,13 @@ test('missed reminders deliver just once across reopening and unread status is s
   app = open();
   await follow(app);
   assert.equal(app.snapshot(id).messages.filter(m => m.extra.alarm).length, 1);
-  app.db.markRead(other);
+  const seen = app
+    .snapshot(id)
+    .messages.filter(m => m.unreadRev != null)
+    .map(m => [m.n, m.ts, m.unreadRev]);
+  app.db.markRead(other, seen);
   assert.equal(app.db.inbox().length, 1);
-  app.db.markRead(id);
+  app.db.markRead(id, seen);
   assert.equal(app.db.inbox().length, 0);
 });
 test('a confirmed action binds to an exact job revision and cannot cancel a changed reminder', async t => {
@@ -312,4 +354,479 @@ test('v1 existing chats with new content are left untouched during upgrade', asy
   assert.equal(db.pref('current'), id);
   assert.equal(db.history(id)[0].body, 'more work');
   db.close();
+});
+
+const providerMsg = (text, id = 'sample') => ({
+  actor: {
+    chatType: 'private',
+    provider: 'weixin',
+    providerMessageId: id,
+    botId: 'bot',
+    providerUserId: 'owner',
+  },
+  botId: 'bot',
+  senderType: 'user',
+  text,
+});
+const dm = (goal, id) => ownerMessage(providerMsg('小狐娘 ' + goal, id), 'owner', false);
+test('only prefixed direct text from the verified owner can cross a private grant', () => {
+  const request = providerMsg('小狐娘 配对');
+  assert.equal(ownerMessage(request, 'another', false), undefined);
+  assert.equal(ownerMessage(request, 'owner', true), undefined);
+  for (const edit of [
+    { text: '看看小狐娘' },
+    { text: '小狐娘今天' },
+    { senderType: 'app' },
+    { actor: { ...request.actor, chatType: 'group' } },
+    { botId: 'another' },
+  ])
+    assert.equal(ownerMessage({ ...request, ...edit }, 'owner', false), undefined);
+  assert.ok(ownerMessage({ ...request, attachments: [{}] }, 'owner', false).error);
+  assert.ok(dm('密码=1234').error);
+  for (const provider of ['weixin', 'feishu', 'lark', 'telegram']) {
+    const p = ownerMessage(
+      {
+        ...request,
+        actor: {
+          ...request.actor,
+          provider,
+          providerContextToken: 'sensitive-marker',
+          displayName: 'person',
+        },
+      },
+      'owner',
+    );
+    assert.equal(p.goal, '配对');
+    assert.doesNotMatch(JSON.stringify(p), /person|sensitive-marker|owner|sample/);
+  }
+});
+test('an expiring private grant cannot authorize actions, change conversations or submit twice across restarts', async t => {
+  let now = Date.now(),
+    attempts = 0,
+    calls = 0,
+    app;
+  const dir = await workspace(t, () => app.close());
+  const options = {
+    dir,
+    now: () => now,
+    luna: {
+      ready: true,
+      async plan() {
+        calls++;
+        return { ...answer('准备就绪'), steps: [{ kind: 'launch', app: 'browser', title: '打开浏览器' }] };
+      },
+    },
+    device: {
+      launch() {
+        attempts++;
+      },
+    },
+  };
+  app = new Assistant(options);
+  const { db } = app,
+    space = db.pref('current');
+  const pair = (mode, id, confirm = false) => app.act({ action: 'pairing', mode, id, confirm, space });
+  assert.equal(app.snapshot().remote.phase, 'off');
+  assert.match(await inbound(app, dm('配对')), /未配对/);
+  await pair('open');
+  now += 11 * 60000;
+  assert.match(await inbound(app, dm('配对')), /未配对/);
+  await pair('open');
+  const stale = app.snapshot().remote.id;
+  assert.match(await inbound(app, dm('配对')), /电脑确认/);
+  const { id } = app.snapshot().remote;
+  assert.notEqual(id, stale);
+  await assert.rejects(() => pair('grant', stale, true));
+  await assert.rejects(() => pair('grant', id));
+  await pair('grant', id, true);
+  await app.act({ action: 'create', title: '其他对话' });
+  const request = dm('帮我打开浏览器', 'second');
+  assert.match(await inbound(app, { ...request, peer: digest('other') }), /未配对/);
+  const [first, dupe] = await Promise.all([inbound(app, request), inbound(app, request)]);
+  assert.match(first, /电脑上确认/);
+  assert.equal(dupe, '');
+  assert.equal(attempts, 0);
+  assert.equal(db.pref('current') === space, false);
+  assert.equal(db.jobs("kind='launch'")[0].space, space);
+  assert.equal(db.jobs("kind='launch'")[0].state, 'waiting');
+  assert.match(await inbound(app, dm('确认', 'third')), /无法授权/);
+  assert.equal(app.snapshot().remote.current, false);
+  await app.close();
+  app = new Assistant(options);
+  assert.equal(await inbound(app, request), '');
+  assert.match(await inbound(app, dm('进度', 'fourth')), /等你确认/);
+  assert.equal(attempts, 0);
+  assert.equal(calls, 1);
+  await pair('close', id);
+  assert.equal(app.db.jobs("kind='launch'")[0].state, 'stopped');
+  assert.match(await inbound(app, dm('进度', 'fifth')), /未配对/);
+});
+
+test('a long thread pages in both directions, scopes search, archived files and quote targets to its conversation', async t => {
+  const { app, db, space } = await fixture(t);
+  const other = db.space('另外的项目');
+  const ids = [],
+    files = [];
+  db.tx(() => {
+    for (let i = 0; i < 1100; i++) {
+      const job = i % 4 === 0 ? db.create(space, 'document', '笔记' + i, 'done', {}) : null;
+      ids.push(
+        db.say(space, 'assistant', '归档资料 ' + i + (i === 96 ? ' 冬青签收单' : ''), job?.id, {
+          folded: i === 96,
+        }),
+      );
+      if (job) files.push(db.file(job, '笔记' + i + '.txt', 'note' + i, 0, digest('')));
+      db.say(other, 'user', '不可混在一起' + i);
+    }
+  });
+  const latest = app.snapshot(space);
+  assert.deepEqual(
+    latest.messages.map(m => m.n),
+    ids.slice(-90),
+  );
+  assert.equal(latest.paging.older, true);
+  assert.equal(latest.paging.newer, false);
+  assert.ok(!latest.files.find(f => f.id === files[24]));
+  const [hit] = await app.act({ action: 'find', query: '冬青签收单' });
+  assert.equal(hit.n, ids[96]);
+  const page = (n, where) => app.snapshot(space, 90, false, { space, n, where });
+  const found = page(hit.n, 'match');
+  assert.equal(found.paging.match, ids[96]);
+  assert.ok(found.messages.find(m => m.n === hit.n)?.extra.folded);
+  assert.ok(found.files.find(f => f.id === files[24]));
+  assert.ok(found.messages.every(m => m.space === space));
+  assert.equal(found.paging.newer, true);
+  assert.equal(found.paging.older, true);
+  const before = page(found.messages[0].n, 'older');
+  assert.equal(before.paging.older, false);
+  assert.equal(before.messages[0].n, ids[0]);
+  assert.equal(before.messages.at(-1).n, found.messages[0].n);
+  const after = page(found.messages.at(-1).n, 'later');
+  assert.equal(after.messages[0].n, found.messages.at(-1).n);
+  assert.equal(after.messages.length, 90);
+  assert.deepEqual(page(db.last(other), 'match').messages, latest.messages);
+  assert.equal(app.snapshot(space, 90, false, undefined, 300).files.length, files.length);
+  db.pref('pin:' + space, 'a-previous-line');
+  await app.act({ action: 'reset', space });
+  assert.equal(app.snapshot().pinned, '');
+  assert.equal(db.thread(space).since, ids.at(-1));
+  assert.equal(db.thread(other).since, 0);
+});
+
+test('a single contextual nudge prioritizes a real question and survives restart without model calls', async t => {
+  let now = Date.now(),
+    app;
+  const notices = [];
+  const dir = await workspace(t, () => app.close());
+  const options = { dir, now: () => now, luna: {}, notify: (_space, id) => notices.push(id) };
+  app = new Assistant(options);
+  const { db } = app,
+    space = db.pref('current');
+  const first = db.create(space, 'assignment', '报告', 'waiting', { needsApproval: true });
+  const issue = db.create(space, 'assignment', '交付', 'attention', { question: '报告要发往哪个地区？' });
+  const current = db.create(space, 'assignment', '已结束', 'done', {});
+  now += 31 * 60000;
+  app.settings({ pause: true });
+  await follow(app);
+  assert.equal(db.history(space).length, 0);
+  app.settings({ pause: false });
+  await follow(app);
+  await follow(app);
+  const history = db.history(space);
+  assert.deepEqual(notices, [issue.id]);
+  assert.equal(history.length, 1);
+  assert.ok(history[0].extra.nudge && history[0].extra.private);
+  assert.match(history[0].body, /哪个地区/);
+  assert.match(history[0].body, /还有 1 项/);
+  assert.equal(history[0].extra.related, issue.id);
+  assert.equal(db.job(current.id).payload.nudged, undefined);
+  assert.equal(db.job(first.id).rev, first.rev);
+  await app.close();
+  now += 24 * 3600000;
+  app = new Assistant(options);
+  await follow(app);
+  assert.deepEqual(notices, [issue.id]);
+  assert.equal(app.db.history(space).length, 1);
+});
+test('revoking a paired chat cancels its uncommitted model turn without dropping local approvals', async t => {
+  let answerStarted, release;
+  const called = new Promise(r => (answerStarted = r));
+  const gate = new Promise(r => (release = r));
+  const { app, db, space } = await fixture(t, {
+    luna: {
+      ready: true,
+      async plan() {
+        answerStarted();
+        await gate;
+        return { ...answer('将要执行'), steps: [{ kind: 'launch', app: 'browser', title: '开网页' }] };
+      },
+    },
+  });
+  await app.act({ action: 'pairing', mode: 'open', space });
+  await inbound(app, dm('配对', 'pending-pair'));
+  const { id } = app.snapshot().remote;
+  await app.act({ action: 'pairing', mode: 'grant', id, confirm: true, space });
+  const local = db.create(space, 'launch', '本机的工作', 'waiting', { needsApproval: true });
+  const remote = inbound(app, dm('帮我打开浏览器', 'pending-task'));
+  try {
+    await called;
+    await app.act({ action: 'pairing', mode: 'close', id, space });
+  } finally {
+    release();
+  }
+  assert.match(await remote, /已断开/);
+  await settle(app);
+  assert.equal(db.jobs("kind='launch'").length, 1);
+  assert.equal(db.job(local.id).state, 'waiting');
+  assert.equal(db.jobs("kind='turn'")[0].state, 'stopped');
+});
+
+test('activity history is ordered and paged per state, independent of open approvals, alerts and older links', async t => {
+  const { app, db, space } = await fixture(t);
+  const other = db.space('后台');
+  const pending = db.create(other, 'assignment', '等确认', 'waiting');
+  const target = db.create(space, 'document', '之前的交付', 'done', { line: 'one' });
+  db.tx(() => {
+    for (const state of ['done', 'archived', 'stopped', 'failed']) {
+      for (let i = 0; i < 165; i++)
+        db.create(space, 'document', '任务' + i, state, { line: i < 24 ? 'one' : 'two' });
+    }
+  });
+  db.say(space, 'system', '回到交付', null, { related: target.id });
+  const first = app.snapshot(space);
+  for (const state of ['archived', 'failed', 'stopped'])
+    assert.equal(first.jobs.filter(j => j.state === state).length, 13);
+  assert.ok(first.jobs.some(j => j.id === target.id));
+  assert.ok(first.jobs.some(j => j.id === pending.id));
+  const expanded = await app.act({ action: 'snapshot', space, pastCount: 151 });
+  assert.equal(expanded.jobs.filter(j => j.state === 'failed').length, 152);
+  db.pref('pin:' + space, 'one');
+  const scoped = app.snapshot(space);
+  assert.ok(scoped.jobs.filter(j => j.state === 'done').every(j => j.line === 'one'));
+  assert.equal(scoped.jobs.filter(j => j.state === 'failed').length, 13);
+  assert.ok(scoped.jobs.some(j => j.id === pending.id));
+  db.say(space, 'assistant', '已完成', target.id);
+  const mini = app.snapshot(space, 90, true);
+  assert.deepEqual(new Set(mini.jobs.map(j => j.id)), new Set([pending.id, target.id]));
+});
+
+test('owner summaries require a new opt-in, the same event and active route, and a fresh check before callback', async t => {
+  let now = Date.now();
+  const { app, db, space } = await fixture(t, {
+    now: () => now,
+    luna: {
+      ready: true,
+      plan: async () => ({
+        ...answer('计划好了'),
+        steps: [{ kind: 'document', format: 'note', title: '反馈记录', content: '春季盘点' }],
+      }),
+    },
+  });
+  const api = privateReplies(() => app);
+  const pair = (mode, id, enabled, confirm = true) =>
+    app.act({ action: 'pairing', space, mode, id, confirm, enabled });
+  await pair('open');
+  await api.direct(dm('配对', 'link'));
+  const { id } = app.snapshot().remote;
+  await pair('grant', id);
+  const before = await api.direct(dm('整理春季盘点', 'before'));
+  assert.match(before.text, /电脑上确认/);
+  assert.equal(before.ticket, undefined);
+  await assert.rejects(() => pair('returns', id, true, false));
+  await pair('returns', id, true);
+  const event = dm('帮我整理盘点', 'enabled');
+  const { ticket } = await api.direct(event);
+  assert.ok(ticket && api.canReply(ticket));
+  assert.equal(api.canReply({ ...ticket, until: ticket.until + 1 }), false);
+  assert.equal(api.canReply({ ...ticket, peer: digest('other') }), false);
+  assert.equal(api.canReply({ ...ticket, event: dm('整理春季盘点', 'before').event }), false);
+  assert.equal((await api.direct(event)).ticket, undefined);
+  const job = db.jobs("kind='document'").at(-1);
+  assert.equal(job.state, 'waiting');
+  assert.equal(deliveryStatus(app, ticket), undefined);
+  const running = db.change(job, 'running', '正在整理');
+  now += 179999;
+  assert.equal(deliveryStatus(app, ticket), undefined);
+  now++;
+  const nudge = deliveryStatus(app, ticket);
+  assert.match(nudge.text, /处理中/);
+  assert.equal(deliveryStatus(app, nudge.ticket), undefined);
+  db.finish(running, 'done', '整理了春季盘点，合计三份。');
+  const sent = [];
+  const host = { call: (name, input) => api[name](input) };
+  await returnSummaries(host, nudge.ticket, async (text, allowed) => {
+    assert.ok(await allowed());
+    sent.push(text);
+    return true;
+  });
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /合计三份/);
+  await returnSummaries(host, nudge.ticket, async (_text, allowed) => {
+    await pair('returns', id, false);
+    assert.equal(await allowed(), false);
+    return false;
+  });
+  await pair('returns', id, true);
+  assert.equal(api.canReply(ticket), false);
+  const result = await api.direct(dm('下一轮盘点', 'again'));
+  now += 120 * 60000;
+  assert.equal(api.canReply(result.ticket), false);
+  assert.equal(await api.nextReply(result.ticket), null);
+  await pair('close', id);
+});
+
+test('Bunny progress observes live rollout requests and split UTF-8 once, without showing tool bodies', async t => {
+  const root = await workspace(t);
+  const logs = join(root, '.zcode', 'cli', 'rollout');
+  await mkdir(logs, { recursive: true });
+  const path = join(logs, 'session.jsonl'),
+    scratch = join(root, 'work'),
+    seen = [];
+  const encode = (name, file_path, modelId = 'test') =>
+    JSON.stringify({
+      type: 'model_io',
+      response: {
+        modelId,
+        usage: { totalTokens: 21 },
+        toolCalls: [{ name, input: { file_path, content: 'private file body' } }],
+      },
+    });
+  const edit = Buffer.from(encode('MultiEdit', '交付.md'));
+  const offset = edit.indexOf(Buffer.from('交')) + 1;
+  await writeFile(
+    path,
+    Buffer.concat([
+      Buffer.from([encode('Read', '其他.txt', 'another'), encode('Read', '资料/说明.md'), ''].join('\n')),
+      edit.subarray(0, offset),
+    ]),
+  );
+  let notify;
+  const observed = new Promise(resolve => {
+    notify = resolve;
+  });
+  const c = new AbortController();
+  const tracker = trackActivity(
+    root,
+    scratch,
+    'test',
+    text => {
+      seen.push(text);
+      notify();
+    },
+    c.signal,
+  );
+  let timeout;
+  try {
+    await Promise.race([
+      observed,
+      new Promise((_, reject) => {
+        timeout = setTimeout(() => reject(Error('No progress')), 5000);
+      }),
+    ]);
+    assert.deepEqual(seen, ['ZCode · 请求读取 说明.md']);
+    await appendFile(path, edit.subarray(offset));
+  } finally {
+    clearTimeout(timeout);
+    await tracker.stop();
+  }
+  const result = await tracker.finish();
+  assert.deepEqual(seen, ['ZCode · 请求读取 说明.md', 'ZCode · 请求编辑 交付.md']);
+  assert.equal(result.calls, 2);
+  assert.equal(result.tokens, 42);
+  assert.deepEqual(result.reads, [join(scratch, '资料', '说明.md')]);
+  assert.doesNotMatch(JSON.stringify(result), /private file body|其他.txt/);
+});
+
+test('calendar validates dates, zones and expressions, preserves local clock changes and skips missed runs', () => {
+  const rule = timing({ repeat: 'cron', timezone: 'America/New_York', expression: '30 9 * * 1,4' });
+  const at = firstOccurrence(rule, Date.parse('2026-03-05T12:00:00Z'));
+  assert.equal(new Date(at).toISOString(), '2026-03-05T14:30:00.000Z');
+  assert.equal(new Date(nextOccurrence({ ...rule, at }, at)).toISOString(), '2026-03-09T13:30:00.000Z');
+  assert.match(periodText(rule), /每周一、四 09:30/);
+  assert.throws(() => timing({ ...rule, timezone: 'Planet/Hoth' }));
+  assert.throws(() => timing({ ...rule, expression: '* * * * * *' }));
+  assert.throws(() => firstOccurrence({ ...rule, expression: '0 0 31 2 *' }, at));
+  assert.equal(nextOccurrence({ ...rule, at, maxRuns: 3, runCount: 2 }, at), 0);
+  assert.equal(
+    new Date(nextOccurrence({ ...rule, at }, Date.parse('2026-04-05T00:00:00Z'))).toISOString(),
+    '2026-04-06T13:30:00.000Z',
+  );
+});
+test('moving only the next weekly reminder consumes one slot, then restores the original regular time', async t => {
+  let now = new Date(2026, 7, 3, 7).getTime();
+  const { app, db, space } = await fixture(t, {
+    now: () => now,
+    luna: {
+      ready: true,
+      plan: async () => ({
+        ...answer('只改本次'),
+        steps: [{ kind: 'manage', action: 'reschedule', item: 1, when: '+90' }],
+      }),
+    },
+  });
+  const at = new Date(2026, 7, 5, 9).getTime();
+  const original = db.create(space, 'reminder', '周报', 'scheduled', {
+    at,
+    repeat: 'weekly',
+    maxRuns: 4,
+    runCount: 1,
+  });
+  await app.act({ action: 'send', goal: '把这一次的周报提前到90分钟后。', reference: { job: original.id } });
+  await settle(app);
+  const [change] = db.jobs("kind='manage'");
+  assert.equal(change.state, 'waiting');
+  assert.match(change.payload.content, /仅调整下一次/);
+  assert.equal(db.job(original.id).payload.at, at);
+  await app.act({ action: 'approve', id: change.id, rev: change.rev });
+  now += 91 * 60000;
+  await follow(app);
+  const moved = db.job(original.id);
+  assert.equal(moved.payload.at, new Date(2026, 7, 12, 9).getTime());
+  assert.equal(moved.payload.regularAt, undefined);
+  assert.equal(moved.payload.runCount, 2);
+});
+
+test('a confirmed recurrence revision never unpauses a job or silently clears its budget', async t => {
+  const now = Date.parse('2026-04-14T15:00:00Z');
+  const { app, db, space } = await fixture(t, {
+    now: () => now,
+    luna: {
+      ready: true,
+      plan: async () => ({
+        ...answer('调整时间'),
+        steps: [
+          {
+            kind: 'manage',
+            action: 'reschedule',
+            item: 1,
+            expression: '30 10 * * 5',
+            timezone: '',
+            remainingRuns: 3,
+          },
+        ],
+      }),
+    },
+  });
+  const item = db.create(space, 'schedule', '查文档', 'paused', {
+    at: now + 1000,
+    repeat: 'cron',
+    timezone: 'Asia/Shanghai',
+    expression: '0 8 * * *',
+    maxRuns: 4,
+    runCount: 2,
+    question: '新版变动',
+  });
+  await app.act({ action: 'send', goal: '调整到每周五，还查三次。', reference: { job: item.id } });
+  await settle(app);
+  const [change] = db.jobs("kind='manage'");
+  assert.match(change.payload.content, /剩余 3 次/);
+  assert.match(change.payload.content, /模型额度/);
+  await app.act({ action: 'approve', id: change.id, rev: change.rev });
+  const actual = db.job(item.id);
+  assert.equal(actual.state, 'paused');
+  assert.equal(actual.payload.timezone, 'Asia/Shanghai');
+  assert.equal(actual.payload.question, '新版变动');
+  assert.equal(actual.payload.maxRuns, 5);
+  assert.equal(actual.payload.runCount, 2);
+  assert.equal(new Date(actual.payload.at).toISOString(), '2026-04-17T02:30:00.000Z');
 });

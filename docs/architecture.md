@@ -1,37 +1,76 @@
-# 从一条消息到一份交付
+# 小狐娘在 ZCode Desktop 中怎样工作
 
-## 应用边界
-
-ZCode Desktop 持有主窗口、侧栏、托盘和用户配置。Galama 只新增一个主视图，另有可关闭的内嵌迷你界面。两者互斥，共用主进程中的助手实例、草稿和任务数据库。界面刷新或切换到普通项目不会关闭执行器。
+**界面与 ZCode 界面同层，编排与 ZCode 执行器同层。** 桌面只有一个应用入口。小狐娘的主对话、记忆、事项、提醒和队列由同一个后台服务维护。点开项目、重载页面、重新点桌面快捷方式，都能继续同一份工作。
 
 ```text
-ZCode 左侧入口 ── 主内容区和右栏 ──┐
-                                ├─ MessagePort ── ZCode preload ── 主进程
-其他页面 ── 可选迷你界面 ─────────┘                                 │
-                                                          Assistant / SQLite
-                                                           ├─ turns → Luna
-                                                           ├─ queue → execute → ZCode CLI
-                                                           └─ follow → 提醒和已同意的跟进
+ZCode Desktop
+├─ renderer   原生侧栏「小狐娘」 → 主内容区、右栏、可选 PET
+│                    ↕ 沙箱 MessagePort
+├─ preload    验证嵌入页，转发有限的操作、通知和导航
+│                    ↕ IPC
+├─ main       窗口生命周期、系统对话框、通知、临时附件、隔离网页
+│                    ↕ utilityProcess 消息
+└─ host
+   ├─ Galama 服务 ── BunnyService、事项、记忆、审批、计时与 SQLite
+   │      ├─ 管家模型 → 规划、追问、汇总和独立复核
+   │      ├─ 任务队列 → ZCode CLI → 工作副本、检查、交付
+   │      └─ 文字操作 → Windows UI Automation 或隔离网页
+   │            ↕ 专用 MessagePort
+   └─ ZCode Window Host ── 已连接项目、启用的技能、本人私聊
 ```
 
-- [构建入口](../scripts/desktop.py)锁定 ZCode Win7 4.0.0-win7.1 的输入摘要。[集成脚本](../scripts/bridge.py)改动桌面启动入口、预加载脚本、主视图导航和样式。React 模块定位失败时停止构建。升级 ZCode 时要重新核对这些位置。CLI 只为指定的 Galama 提供商和 OpenAI 官方地址增加环境变量读取。
-- [主进程](../desktop/main.mjs)验证宿主主框架与页面地址。[预加载脚本](../desktop/zcode-preload.cjs)只为匹配的内嵌页面建立消息端口。页面采用仅允许脚本的 sandbox 和有脚本摘要的 CSP。界面只传请求与数据，不接收密钥、任意命令或文件系统访问权。
-- [聊天页面](../desktop/ui/app.js)负责草稿、输入、侧栏与对话框调度。消息、活动、文件、自定义和迷你交互各有独立模块。六张 PNG 只打包一次，主进程首次请求时生成用于显示的缩略图并缓存。
+## 为什么运行时共用一层，还要单独保留一个服务进程
 
-## 对话、任务和记忆
+ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐娘还要在用户浏览其他项目和停留托盘期间接收进度、提醒和定时唤醒。由桌面主进程管理一个共享的 [Galama Host](../desktop/host/index.mjs)，可以让计时器、数据库写入和队列只启动一次。模型调用、数据库和任务编排均在后台执行。
 
-1. [Assistant](../desktop/assistant.mjs)接收动作，验证会话、工作 ID 和版本。SQLite 独立保存消息、工作、状态变迁、文件、未读、记忆和偏好。规划回复与新增工作在同一事务提交。
-2. [对话处理](../desktop/turns.mjs)将本轮消息、相关历史和偏好交给 [Luna](../desktop/luna.mjs)。明确引用某一版时只选择该工作的记录，按 ID 核对文件摘要并读取证据，排除其他版本的聊天和摘要。结构化结果经过本地校验后才创建工作，界面只显示用户需要的回复和实际进度。
-3. [本机存储](../desktop/store.mjs)要求自动记忆的原文引文来自本轮用户消息。删除或修改记忆会更新上下文起点和版本，防止旧摘要及迟到的回复带回已忘记的内容。原聊天记录不会因此删除。旧插件导入消息标为私有，历史任务只归档。
-4. [队列](../desktop/queue.mjs)为前台对话保留一个位置，最多并行三项后台工作。相同项目和父子目录串行，窗口切换不打断任务。取消后直到子进程完成清理才释放位置。[执行器](../desktop/execute.mjs)核对确认状态和项目归属。写回原项目必须另行确认。
-5. [主动跟进](../desktop/follow.mjs)用本机时钟检查到期提醒和文件变化。只有用户批准的联网计划或解释文件变更才从跟进器派发模型任务。文件检查默认每 15 秒一次。连续内容分析至少间隔两分钟。等待决定的工作超时只提示一次。完全退出后不注册系统级定时任务。
+[主进程](../desktop/main/index.mjs)只处理需要 Electron 的操作，负责连接后台、临时草稿和图片、系统文件对话框、通知及网页实例。后台异常退出时限次重启。运行中工作标为中断，等待用户处理。不会自动重放已付费请求。关闭整个 ZCode 后停止跟进。
 
-## 独立执行与验收
+[窗口侧适配](../desktop/window/index.mjs)复用 ZCode 的项目、远端文件、技能和已有机器人服务。主进程建立通道后，项目服务直接与 Galama Host 交换数据。界面不能用这个通道调用任意 ZCode 服务。工作模型由同包的 [ZCode CLI](../desktop/host/zcode.mjs)执行，使用独立的短期配置、日志和目录。没有往普通 ZCode 会话发送规划文本的路径。
 
-[后台 ZCode](../desktop/zcode.mjs)为每次派发创建独立配置目录和工作副本。它使用 CLI 的文件工具，限制命令、会话、网络等工具，不向桌面会话输入消息。结束时清理本次副本与 CLI 配置，保留交付文件及必要的检查记录。文件副本提供了可核对的改动边界，无法替代 Windows 级权限隔离。
+## 组装和依赖边界
 
-[文件模块](../desktop/files.mjs)排除链接、隐藏文件、常见密钥文件和生成目录。写回时核对基线、备份原件并回读结果。已写回的旧版本若在本机被进一步编辑，不能继续直接覆盖。文本和 Office 文档可单独保存到未占用的新位置。
+| 源码 | 归档中的位置 | 负责的工作 |
+| --- | --- | --- |
+| [ui](../desktop/ui) | `out/renderer/galama/index.html` 和 `art/` | Dots 风格对话、活动、文件、自定义、迷你界面 |
+| [preload](../desktop/preload/index.cjs) | `out/preload/index.cjs` | 限定主文档和当前挂载的沙箱 iframe，建立端口 |
+| [main](../desktop/main) | `out/main/galama.mjs` | 生命周期、IPC 和设备界面 |
+| [诊断](../desktop/main/diagnostics.mjs) | `out/main/galama-check.mjs` | 仅在 `--win7-check` 下离线检查 |
+| [host](../desktop/host) | `out/host/galama.mjs` | 唯一的管家运行时，管理数据库、模型、后台任务与本机执行 |
+| [window](../desktop/window) | `out/host/galama-window.mjs` | ZCode Window Host 内的服务适配 |
+| [shared](../desktop/shared) | `out/galama/shared-*.mjs` 等构建产物 | 数据协议、标签和参数校验 |
 
-[MiniMax Code 的 Bunny](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service/bunny)提供了编排、任务回报和记忆管理的参考。Galama 直接采用 MIT 许可的 [done-checks](../desktop/vendor/minimax/done-checks.ts) 和 [review-tier](../desktop/vendor/minimax/review-tier.ts)，本项目实现本地调度、证据采集、文件读取和独立的模型复核。没有集成完整的 MiniMax 桌面端。
+[构建脚本](../scripts/desktop.py)锁定基础 EXE、ASAR、CLI、模型配置和搜索工具。它在新目录中组装完整应用，保留基础版本。[集成脚本](../scripts/bridge.py)通过固定锚点接入桌面导航、主视图、预加载、主进程和 Window Host。ZCode 升级时，任何目标或摘要变化都要求重新核对。服务和界面源码均保存在本仓库。
 
-主进程核对本轮 CLI 记录、文件改动清单、回读摘要和存在性、关键词、标题等检查。小型及普通交付对最终正文做全文复核。大型交付按文件分配摘读预算，每份改动都保留一行证据。旧版本正文和参考材料有独立上限。发生截断时标明抽查。缺少证据、文件清单不一致或独立复核未通过时标为需要关注。模型意见始终不能授权写回。
+[运行时构建](../scripts/runtime.mjs)按层输出 ESM。[检查脚本](../scripts/check.mjs)在打包前遍历导入图，验证 UI 只依赖视图和共享标签、主进程不加载管家逻辑、Window Host 适配不直接读文件或启动子进程、管家不导入 Electron。同时检查所有运行脚本都能从实际入口到达。页面使用 `sandbox="allow-scripts"`、脚本摘要和独立消息端口。模型密钥不会注入页面。
+
+## 移植了哪些 Bunny 代码
+
+基准为 [MiniMax Code 0.8.5 的 local-runtime-v2](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service)。[清单](../desktop/vendor/minimax/core/sources.json)记录 20 个上游 TypeScript 文件的原路径和 SHA-256。[生成脚本](../scripts/core.mjs)校验源码并提取实际执行的类和函数。保留原件和 MIT 许可，生成结果可以逐字对比。
+
+| 能力 | 直接采用的上游实现 | Galama 负责的部分 |
+| --- | --- | --- |
+| 主对话与权限 | `BunnyService` 的会话串行化、视图、授权、模型搭配与任务模型选择 | [运行时适配](../desktop/host/runtime.mjs)提供主对话、偏好与模型配置。清空上下文只建立本地历史分界 |
+| 事项与排队 | `BunnyWorklineService`、`AssignmentQueue` | [事项](../desktop/host/worklines.mjs)和[队列](../desktop/host/queue.mjs)适配 SQLite、目录互斥和机器并发上限。附件由宿主按 ID 校验 |
+| 进度与上下文 | `activityFromMessage`、`renderTaskDelta`、`renderContextDelta`、简报摘录、表情校验 | [进度](../desktop/host/activity.mjs)读取本轮 CLI 的执行记录。[变化摘要](../desktop/host/state.mjs)随成功回复提交 |
+| 长期记忆 | [对话搜索片段](../desktop/vendor/minimax/recall-core.ts)、[工作状态片段](../desktop/vendor/minimax/memory-ledger.ts) | [本地召回](../desktop/host/recall.mjs)按对话和事项检索。[记忆](../desktop/host/memory.mjs)核对原话、纠错、过期和遗忘 |
+| 复核与返工 | [完成条件](../desktop/vendor/minimax/done-checks.ts)、[复核级别](../desktop/vendor/minimax/review-tier.ts)、判定状态迁移、判定门槛和重试预算 | [判定](../desktop/host/verdict.mjs)绑定执行轮次和证据。[返工](../desktop/host/rework.mjs)回读原文、保留失败诊断并执行复验 |
+| 定时工作 | 事项标签、计划转换、Cron 规则校验和次数上限 | [本机调度](../desktop/host/schedule.mjs)使用 Croner 计算下一次时刻。[跟进](../desktop/host/follow.mjs)管理提醒、计划及文件变化 |
+
+本项目使用 ZCode 的执行器、权限范围和 Windows 本机数据目录。保留这些边界后，MiniMax 整套服务、账号系统、桌面程序、插件市场和遥测均无需安装。两边的数据库和插件接口不直接兼容。
+
+## 从一条请求到一份交付
+
+1. [对话层](../desktop/host/turns.mjs)从当前对话和事项构造上下文。引用旧交付时按文件 ID 取证。同名文件有歧义时先让用户选择版本。自动记忆必须能在本次原话中定位。更正和遗忘会废弃旧摘要，避免迟到的模型回复写回过期偏好。
+2. [派发层](../desktop/host/dispatch.mjs)校验计划中的事项、项目、依赖和审批。新工作和用户可见回复在同一事务里提交。手动固定的事项与范围优先。修改范围会停止被移出项目的相关工作。
+3. [协调器](../desktop/host/coordinator.mjs)只在前序工作完成后启动依赖项。失败会阻塞后续交付，补充答案或换任务接手时会重新连接依赖。主对话有独立位置。相同本地项目的不同事项可在独立副本并行，嵌套目录、构建、远端读取及本机控件有额外互斥规则。
+4. [交接证据](../desktop/host/evidence.mjs)按任务和文件分配可用上下文，回读原件并标明截断。[执行器](../desktop/host/execute.mjs)按类型调用 ZCode、文档生成器、网页或本机控件。在把多项工作汇总成文档或文字后进行独立复核，再次比对来源摘要和任务版本。未通过的交付不作为成功证据。
+5. [检查](../desktop/host/build.mjs)允许 JavaScript 语法检查、项目已有的 Node 原生测试或 C# 类库编译。测试和返工需要确认。模型不能自己指定终端命令。复核连接中断时，证据可重建的首轮本地任务支持单独复核。写回始终需要在本机逐文件确认。
+6. [界面](../desktop/ui/reading.js)只确认前台实际显示过的回复。宿主同时校验对话、消息和任务修订号。翻阅旧消息、收起窗口或显示 PET 都不会清空屏幕外的未读。
+
+## 数据和运行限制
+
+- [存储](../desktop/host/store.mjs)使用 SQLite WAL。升级前会创建数据库快照。未发送草稿、图片预览留在进程内，重新启动后不能用它们恢复附件。文本附件可能随任务保存在本机。
+- [文件适配](../desktop/host/files.mjs)过滤链接、隐藏目录、常见凭证名和生成物。模型使用本地文本副本，写回需比对原件基线、备份与回读。工作副本、Node 权限和模板化编译无法提供完整的系统级隔离。
+- [远程项目](../desktop/window/project-services.mjs)只从 ZCode 已在线的文件服务取快照。交付留在本机。远程主机上不会自动安装组件、重连、构建或写回。
+- [私聊接入](../desktop/window/direct.mjs)依赖 ZCode 已有的机器人身份校验。用户须在电脑上启动和确认配对。可选的[结果回传](../desktop/host/remote.mjs)限定原发起者、新请求和有效连接，不能在私聊批准本机操作。
+- [电脑操作](../desktop/host/computer.mjs)限于用户明确选定的窗口及允许的动作。浏览器使用独立、无登录状态的页面。没有语音、系统悬浮窗、RDP 接管或任意鼠标键盘操作。

@@ -4,9 +4,9 @@ import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { Assistant } from '../desktop/assistant.mjs';
-import { Luna } from '../desktop/luna.mjs';
-import { verifiedFile } from '../desktop/files.mjs';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { Luna } from '../desktop/host/luna.mjs';
+import { verifiedFile } from '../desktop/host/files.mjs';
 
 if (!process.argv.includes('--live')) process.exit(0);
 const dir = await mkdtemp(join(process.env.GALAMA_TEST_DIR || tmpdir(), 'cite-'));
@@ -46,7 +46,27 @@ try {
   assert.doesNotMatch(response.body, /石桥/);
   assert.equal(app.snapshot().reference, undefined);
   assert.equal(app.db.jobs("kind!='turn'").length, 2);
-  console.log('PASS explicit earlier reference after restart:', response.body, usage);
+  console.log('PASS explicit earlier reference after restart:', response.body);
+  const beforehand = usage.length;
+  const choices = await send('请查找之前交付的“书目.txt”，告诉我写的是哪家书店。');
+  assert.equal(choices.extra.choices.length, 2);
+  assert.equal(
+    usage.length,
+    beforehand,
+    'selecting among duplicate names must not send their bodies to a model',
+  );
+  const old = await send('请读取之前交付的最早一版“书目.txt”，告诉我其中的店名。只回答店名。');
+  const recent = await send('请只看你之前交付的最新一版“书目.txt”，告诉我其中的店名。只回答店名。');
+  assert.equal(old.extra.reference.file, files[0].id);
+  assert.equal(recent.extra.reference.file, files[1].id);
+  assert.match(old.body, /青竹书店/);
+  assert.doesNotMatch(old.body, /石桥/);
+  assert.match(recent.body, /石桥书局/);
+  assert.doesNotMatch(recent.body, /青竹/);
+  console.log(
+    'PASS disambiguation without billing and correct oldest and newest originals by name after reboot',
+    usage,
+  );
 } finally {
   await app.close();
 }

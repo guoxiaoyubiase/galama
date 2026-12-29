@@ -1,4 +1,4 @@
-import { follow } from '../desktop/follow.mjs';
+import { follow } from '../desktop/host/follow.mjs';
 // End-to-end, billable acceptance. Real OpenAI Responses + child ZCode CLI.
 // Reads only public documentation from this checkout; no interactive user configuration.
 import assert from 'node:assert/strict';
@@ -6,10 +6,10 @@ import { mkdtemp, mkdir, copyFile, readFile, writeFile, readdir } from 'node:fs/
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { Luna } from '../desktop/luna.mjs';
-import { Worker } from '../desktop/zcode.mjs';
-import { Assistant } from '../desktop/assistant.mjs';
-import { verifiedFile } from '../desktop/files.mjs';
+import { Luna } from '../desktop/host/luna.mjs';
+import { Worker } from '../desktop/host/zcode.mjs';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { verifiedFile } from '../desktop/host/files.mjs';
 
 if (!process.argv.includes('--live')) {
   console.log('Supply --live to use a metered OpenAI key.');
@@ -116,13 +116,23 @@ try {
     await follow(app);
     await follow(app);
     assert.equal(rowsOf('watch').at(-1).state, 'done');
-    assert.equal(app.snapshot().messages.filter(m => m.extra.related === rowsOf('watch').at(-1).id).length, 1);
+    assert.equal(
+      app.snapshot().messages.filter(m => m.extra.related === rowsOf('watch').at(-1).id).length,
+      1,
+    );
   });
   await check('Project task initiated by natural language', async () => {
     const reply = await send(
       '请让 ZCode 读取当前项目 README.md，新增一个 发布核对.md，正文要包含 Windows 7 和 ZCode，整理文档里可确认的兼容性边界。只写这一个 Markdown 文件。不能把未核实的兼容性说成已验证。',
     );
     assert.ok(rowsOf('assignment').length === 1, reply);
+    const item = rowsOf('assignment')[0];
+    if (item.state === 'waiting') {
+      assert.equal(item.payload.root, source);
+      assert.ok(!item.payload.verify);
+      await app.act({ action: 'approve', id: item.id, rev: item.rev });
+      await until(() => ['running', 'checking'].includes(app.db.job(item.id).state), 'approved project');
+    }
   });
   await check('Respond while worker runs', async () => {
     const running = rowsOf('assignment').some(j => ['running', 'checking'].includes(j.state));

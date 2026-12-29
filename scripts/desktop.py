@@ -2,6 +2,7 @@
 No downloads or credentials. Source and packaging steps build on Windows."""
 
 import argparse
+import base64
 import ctypes as ct
 import hashlib
 import json
@@ -13,7 +14,8 @@ import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.3.0"
+VERSION = "0.4.0"
+PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 
 def sha(buf):
@@ -27,36 +29,19 @@ def checked(path, want):
     return path
 
 
-def desktop_files():
-    pkg = {"name": "galama", "type": "module", "version": VERSION}
-    entries = {"desktop/package.json": json.dumps(pkg).encode()}
-    names = [
-        "desktop/" + s
-        for s in (
-            "assistant.mjs",
-            "store.mjs",
-            "actions.mjs",
-            "luna.mjs",
-            "zcode.mjs",
-            "files.mjs",
-            "browser.mjs",
-            "main.mjs",
-            "shared.mjs",
-            "queue.mjs",
-            "follow.mjs",
-            "turns.mjs",
-            "execute.mjs",
-        )
-    ]
-    names += ["desktop/lib/" + s + ".js" for s in ("policy", "documents", "native", "review", "spec")]
-    names += ["desktop/art/" + s + ".png" for s in ("pet", "wave", "glm", "study", "focus", "success")]
-    names += ["desktop/vendor/minimax/" + s + ".js" for s in ("done-checks", "review-tier")]
-    for name in names:
-        f = ROOT / name
-        if f.is_symlink() or not f.is_file():
-            raise ValueError(name)
-        raw = f.read_bytes()
-        entries[name] = raw if name.endswith(".png") else raw.replace(b"\r\n", b"\n")
+def desktop_files(launcher=None):
+    command = ["node", "scripts/runtime.mjs"]
+    if launcher:
+        command.extend([sha(launcher.read_bytes()), PATCHED_CLI])
+    modules = subprocess.check_output(command, cwd=ROOT)
+    entries = {}
+    for line in modules.splitlines():
+        name, data = line.split(b" ", 1)
+        entries[name.decode("ascii")] = base64.b64decode(data, validate=True)
+    for image in sorted((DESK / "art").glob("*.png")):
+        if image.is_symlink() or not image.is_file():
+            raise ValueError(image)
+        entries["out/renderer/galama/art/" + image.name] = image.read_bytes()
     return entries
 
 
@@ -83,7 +68,8 @@ def brand(path, integrity):
             "INTEGRITY",
             "ELECTRONASAR",
             json.dumps(
-                [{"file": r"resources\app.asar", "alg": "SHA256", "value": integrity}], separators=(",", ":")
+                [{"file": r"resources\app.asar", "alg": "SHA256", "value": integrity}],
+                separators=(",", ":"),
             ).encode(),
         )
     except Exception:
@@ -95,13 +81,19 @@ def brand(path, integrity):
 
 def build(cache, base, out):
     if out.exists():
-        raise FileExistsError("Choose a new directory, never overwrite an installation.")
+        raise FileExistsError(
+            "Choose a new directory, never overwrite an installation."
+        )
     if base == out or base in out.parents:
         raise ValueError("Use a separate destination")
-    exe = checked(base / "ZCode-Win7.exe", "4663fa213abfcbe10e90e3ba1f1dc6d374cb94a495bffe2037fe737fd49cc45f")
+    exe = checked(
+        base / "ZCode-Win7.exe",
+        "4663fa213abfcbe10e90e3ba1f1dc6d374cb94a495bffe2037fe737fd49cc45f",
+    )
     archive = checked(base / "resources/app.asar", bridge.BASE_SHA)
     cli = checked(
-        base / "resources/glm/zcode.cjs", "50e713234c07939cdf4f578dffaa434896b8550e1bbac5f37bcaf2699a0c8e02"
+        base / "resources/glm/zcode.cjs",
+        "50e713234c07939cdf4f578dffaa434896b8550e1bbac5f37bcaf2699a0c8e02",
     )
     checked(
         base / "resources/config/provider/zcode-builtin.json",
@@ -111,8 +103,7 @@ def build(cache, base, out):
         base / "resources/tools/ripgrep/rg.exe",
         "0d938ebbf29e3e82be260b19ece3fe30d2d1a4c84b52c6bdf1c783409bda8fde",
     )
-    for f in [*DESK.glob("*.mjs"), *DESK.glob("*.cjs"), *DESK.glob("*.js"), *DESK.glob("lib/*.js")]:
-        subprocess.run(["node", "--check", str(f)], check=True)
+    subprocess.run(["node", "scripts/check.mjs"], check=True, cwd=ROOT)
 
     # Only use a clean, unpacked ZCode Win7 build. User directories are never input.
     def skip(path, names):
@@ -124,7 +115,6 @@ def build(cache, base, out):
     res = out / "resources"
     (res / "native").mkdir()
     shutil.copyfile(DESK / "galama.ico", res / "galama.ico")
-    shutil.copyfile(DESK / "native/Control.cs", res / "native/Control.cs")
     bin = cache / "w64devkit/bin"
     # Resolve the reference only for the designated OpenAI provider and exact URL.
     old = b'case"openai":return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;'
@@ -137,7 +127,7 @@ if(h==="env:OPENAI_API_KEY"){
 }
 return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
     patched = cli.read_bytes().replace(old, new)
-    if sha(patched) != "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b":
+    if sha(patched) != PATCHED_CLI:
         raise ValueError("Unexpected ZCode CLI")
     (res / "glm/zcode.cjs").write_bytes(patched)
     subprocess.run(
@@ -151,24 +141,27 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
             "-municode",
             "-s",
             "-Wl,--no-insert-timestamp",
-            DESK / "launch.cpp",
+            DESK / "native/launch.cpp",
             "-o",
             res / "native/launch.exe",
             "-lshlwapi",
         ],
         check=True,
     )
-    extras = desktop_files()
-    extras["desktop/inlay.html"] = bridge.inlay()
+    extras = desktop_files(res / "native/launch.exe")
+    extras["out/renderer/galama/index.html"] = bridge.inlay()
     integrity = bridge.integrate(archive, res / "app.asar", extras)
     brand(out / exe.name, integrity)
     for name in ("NOTICE", "LICENSE"):
         shutil.copyfile(DESK / "vendor/minimax" / name, out / ("MiniMax-" + name))
+    shutil.copyfile(DESK / "vendor/croner/LICENSE", out / "Croner-LICENSE")
     shutil.copyfile(ROOT / "LICENSE", out / "Galama-LICENSE")
     shutil.copyfile(ROOT / "NOTICE.md", out / "Galama-NOTICE.md")
     if (DESK / "guide.txt").is_file():
         (out / "小狐娘使用指南.txt").write_text(
-            (DESK / "guide.txt").read_text(encoding="utf8"), encoding="utf-8-sig", newline="\r\n"
+            (DESK / "guide.txt").read_text(encoding="utf8"),
+            encoding="utf-8-sig",
+            newline="\r\n",
         )
     (out / "Galama-build.json").write_text(
         json.dumps(
@@ -176,6 +169,7 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
                 "version": VERSION,
                 "asar": integrity,
                 "cli": sha(patched),
+                "launcher": sha((res / "native/launch.exe").read_bytes()),
                 "upstream": bridge.BASE_SHA,
                 "arch": "x64",
                 "host": "ZCode Desktop 4.0.0-win7.1",
@@ -189,9 +183,17 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("--base", type=Path, required=True, help="Unmodified ZCode-4.0.0-win7.1-x64 build folder")
     p.add_argument(
-        "--cache", type=Path, required=True, help="Prepared zcode-win7 builder cache containing w64devkit"
+        "--base",
+        type=Path,
+        required=True,
+        help="Unmodified ZCode-4.0.0-win7.1-x64 build folder",
+    )
+    p.add_argument(
+        "--cache",
+        type=Path,
+        required=True,
+        help="Prepared zcode-win7 builder cache containing w64devkit",
     )
     p.add_argument("--out", type=Path, required=True)
     a = p.parse_args()

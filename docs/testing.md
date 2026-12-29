@@ -1,63 +1,91 @@
-# Galama 0.3.0 验收记录
+# Galama 0.4.0 验收与复测
 
-## 已验证的环境
+开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
-开发机为 Windows NT 10.0.26300 x64。整包内置 Electron 44.2.0、Chromium 152.0.7977.76、Node 24.20.0。目标为 Windows 7 SP1 x64，目前没有 Win7 实机或虚拟机验收结果。静态导入清单无法覆盖系统 DLL 的全部导出、显卡、证书和 TLS 等差异。
+测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-桌面测试直接启动组装好的 ZCode-Win7.exe，使用独立的临时用户目录。截图来自测试对话。线上检查使用 OpenAI Responses 的 gpt-6-luna，派发测试还启动包内的 ZCode CLI。模型回复有随机性，以下记录适用于已运行的测试。
+## 实际结果
 
-| 检查 | 本次结果 |
+| 范围 | 检查内容 |
 | --- | --- |
-| 模块与资源 | 主进程和内嵌页的导入图与打包清单一致。六张形象 PNG 只在包中各存一份。两份上游 TypeScript 文件与去类型后的 JS 一致。 |
-| 本机回归 | 26 项通过。包括并发、取消与恢复、重复确认、提醒去重、旧数据迁移、记忆失效、同名引用、冲突写回、文件检查及网页引文。 |
-| Office 文档 | 四项通过。检查 Excel 单元格、最大表格、Windows 文本和 Word 段落，内容只作为文字。 |
-| Windows 控件 | .NET 3.5、4.x 两种工具链均通过自有 Windows 窗体回读、预览按钮、控件变化、保护字段与取消测试。真正打开浏览器的请求也在本机开发构建中验证过。 |
-| 独立助手与后台 ZCode | 11 项通过。涉及称呼和偏好、重启恢复、生成表格、否定指令、项目日志跟进、后台生成和写回 Markdown、工作期间聊天、删除记忆。 |
-| 主动跟进 | 八项多轮提醒、编辑、忘记和联网查询测试通过。三项持续跟进验证了重启后读取真实变化、核对原文、两分钟内合并变化、空闲时不调用模型和断开项目后停止。 |
-| 多版本 | 真实生成两份同名笔记并重启，引用前一份能答出旧版内容。在桌面端生成同名 Markdown 的两个版本，核对标题、正文、变更清单、独立复核和旧版回读。 |
-| 桌面交互 | 左栏进入、直接启动、宽窄布局、深浅色、形象选择、草稿恢复、托腮和招手、拖动、未读、进度跳转、隐藏均通过。图片拖放、识图和缩略图恢复通过。只读浏览能沿 Python 官方文档的同站链接继续阅读并核对引文。 |
-| 普通 ZCode 数据 | 测试前后比较 session、message、session_input、session_entry、tasks、projects、session_creation_commands 七张表，行数保持一致。额外校验可见顶层窗口集合不变，旧版扩展侧栏未挂载。 |
-| 运行时与整包 | Check.cmd 对应六项检查通过。核对了 31,872 个包内文件、5 个外部文件、Electron 的 ASAR 校验记录、18 个二进制文件的针对性导入检查和 ZIP CRC。 |
+| 构建 | 核对上游 TypeScript、生成结果、70 个运行时源文件的引用关系和 6 张形象。检查 UI、主进程、后台、Window Host 的导入边界 |
+| 本机回归 | 115 项通过。包括 20 项排队、目录冲突、取消、审批、重复派发、跨事项隔离、过期证据、定时去重、记忆和写回冲突 |
+| 升级 | 从 0.3.0 源码创建包含两段历史、记忆、文件、提醒和未完成工作的临时数据库，核对升级、备份和再次启动 |
+| 桌面及恢复 | 已运行任务期间再次用快捷方式进入，保留窗口、后台进程和草稿。页面重载仍用同一进程。主动终止测试用后台后恢复连接与项目服务 |
+| 普通 ZCode 数据 | 各次桌面验收比较 `session`、`message`、`session_input`、`session_entry`、`tasks`、`projects` 和 `session_creation_commands`，前后行数相同。核对顶层窗口未增加、旧插件未挂载 |
+| 交互 | 左侧「小狐娘」、宽窄布局、右栏、形象选择、PET、未读跳转、621 条历史分页、附件和同名交付。图片识别调用真实模型，检查 SQLite 没有留存图片原始字节 |
+| 项目和技能 | 通过 ZCode 原生项目服务选取首个目录，再关联第二个目录。核对固定事项、选择项目约定、调用项目里的 `SKILL.md`、重置上下文后保留关联 |
+| 独立对话 | 11 项在线检查通过。涵盖聊天、偏好、重启、表格、否定要求、跟进、后台运行时继续聊天、独立复核、授权写回和遗忘 |
+| 记忆和引用 | 纠正偏好后重启，检索较早的原话，隔离私密和无关对话，过期约束自动清理。生成两份同名文件，重启后区分新旧版本，歧义时先让用户选 |
+| 事项、交接与交付 | 双项目各自读取真实 README，等待前序结果后生成 Excel，核对完整名称、语言、编号与来源。还验证了并行文字报告、跨项目交接、缺少条件时追问、用户回答后接手、复核断线后单独补审 |
+| 返工 | 在临时项目制造失败的 Node 测试，让 ZCode 根据报错修正副本并复验。另用真实文本构建日志验证一次触发和交付，不自动改动原项目 |
+| 定时与跟进 | 8 项多轮提醒与查询、3 项持续跟进。通过测试时钟跨重启推进 Cron、时区、改期、次数和定期报告。真实改动文件后核对新值、来源和短时合并。无变化时不发起模型请求 |
+| Windows 控件 | .NET 3.5 和 4.x 均在自有测试窗体通过控件回读、失效和受保护输入测试。在线执行切换标签、填写两处文字、点击预览并观察变化。另有 4 项 Office 文件检查 |
+| 公开网页 | 隔离浏览器阅读 Python 文档。在线从标准库目录进入 math 文档，按要求再次定位 `floor(x)`，逐字核对原文。检索任务需收到真实搜索事件和 HTTPS 引用 |
+| 模型 | 桌面设置中切换三组预设。管家与任务都实际使用 `gpt-6-luna`。另由本地测试接收器确认真实 CLI 发出的 low、medium、high 参数，这一项不调用模型 |
+| 整包 | `Check.cmd` 对应的 9 项离线检查。校验 ASAR 及解包文件、Electron 内嵌摘要、18 个二进制文件的针对性静态检查和 ZIP 完整性 |
 
-### 本轮实际发现并修复的行为
+## 验收中发现的问题
 
-- 引用一份旧笔记时，较新的同名笔记曾干扰回答。现在按 ID 回读选中的交付，排除其他版本的历史和摘要。另有跨会话、篡改、重启和单文件引用测试。
-- 已关联项目时曾对给定文件名再次询问目录。现在每轮明确告知模型项目选择状态和相对路径规则。用真实构建日志重复检查，触发一次提醒。
-- Markdown 标题曾被写成普通文本并被独立复核拦下。现在明确要求 Markdown 标题语法，复核时传入实际变更清单和未能计量的条目数。
-- 对话框快速切换文件时，曾短暂显示上一个文件。关闭时清空内容，预览和测试均按真实文件 ID 核对。
+- 同一个网址的点击和引用曾被拆成两项确认。现在把针对同一次访问的操作合并，让隔离浏览器同时给出原文和操作记录。
+- 模型曾读到正文就提前结束。后台保留原始要求，核对可识别的指定目标、点击次数及本机回读。缺少回读时只重新判断一次，不重放已执行的动作。仍无法核实时交回用户。
+- 并行汇报曾缺少 ZCode 执行方的依据。现在汇总与复核可读取已通过验收的项目名、实际进程退出码和调用次数，单有文字自述不能充当执行凭据。
+- 汇总表曾缩短组件名。现在小表格的逐行摘录会比对完整单元格，独立复核还会检查来源。测试刻意缩短名称、篡改编号、漏掉主体和混用不同项目的版本。
+- 旧版引用和同名文件容易混淆。现在按交付 ID 和内容摘要回读。复核前后重新校验证据，来源变更或丢失时停止。
+- 页面切换曾让屏幕外消息提前变成已读。现在按实际进入视口的消息及任务版本确认，打开 PET 或切换右栏不会一次清空全部未读。
 
-## 如何复测
+## 复测步骤
 
-先按 [README](../README.md) 构建。以下命令从仓库根目录在 PowerShell 中运行。
+先按 [README](../README.md) 构建。以下 PowerShell 命令均从 Galama 仓库根目录运行。使用独立的开发机或空闲桌面。测试目录与用户已有资料分开，桌面测试可能显示窗口。`GALAMA_TEST_DIR` 可指向一个空的临时目录，供复查生成文件和截图。
 
 ```powershell
-npm run check
-npm test
+npm.cmd run check
+npm.cmd test
 python test/computer-use/documents.py -v
 node test/computer-use/native.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.3.0-x64').Path
-node test/zcode.accept.mjs --wide --shortcut --pet --portrait
+node test/computer-use/window.mjs
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.4.0-x64').Path
+node test/provider.mjs
+node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --recovery --wide --shortcut
+& (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
 ```
 
-下列命令会真实计费。需要运行环境已配置个人密钥。请在开发机空闲时使用，桌面测试会显示隔离的 ZCode 窗口。测试辅助程序会输出临时目录路径，便于核对截图和本机记录，测试目录不打入发行包。
+从 Git 克隆仓库且能访问 `v0.3.0` 标签时，可用干净的旧版源码测试迁移。也可以直接给出已有的旧版源码路径。
+
+```powershell
+git worktree add --detach ..\galama-03 v0.3.0
+node test/upgrade.mjs ..\galama-03
+```
+
+### 在线验收
+
+以下命令会消耗 OpenAI API 额度。先配置环境变量 `OPENAI_API_KEY`。需要 `gpt-6-luna`、Responses 和联网搜索权限。桌面测试应逐项运行，避免焦点冲突。模型输出有随机性，公开网页也可能更改。不要将这些测试指向个人项目或正在使用的数据库。
 
 ```powershell
 node test/independent.live.mjs --live
 node test/turns.live.mjs --live
 node test/follow.live.mjs --live
+node test/memory.live.mjs --live
 node test/reference.live.mjs --live
-node test/zcode.accept.mjs --live --wide
-node test/zcode.accept.mjs --live --wide --work --shortcut
-node test/zcode.accept.mjs --live --wide --image
-node test/zcode.accept.mjs --live --wide --browse
-node test/zcode.accept.mjs --live --wide --pet --portrait
+node test/coordinator.live.mjs --live --case=all
+foreach ($scenario in 'verdict','remote','handoff','cross','reports') {
+    node test/coordinator.live.mjs --live "--case=$scenario"
+    if ($LASTEXITCODE) { throw "Failed $scenario" }
+}
+node test/computer-use/window.mjs --live
+node test/zcode.accept.mjs --live --interact --policy --wide --shortcut
+node test/zcode.accept.mjs --live --chief --policy --catalog --wide --shortcut --reopen --pet --recovery
+node test/zcode.accept.mjs --live --skills --catalog --wide --shortcut
+node test/zcode.accept.mjs --live --image
+node test/zcode.accept.mjs --live --browse
+node test/zcode.accept.mjs --live --work --shortcut --wide
 ```
 
-`--open-browser` 会额外打开一个真实的空白浏览器窗口，不包含在上述命令中。提醒、持续跟进测试使用可控时钟，真实读写临时文件，无需等待一天。
+要单独复测浏览器，用独立的 Electron 44 可执行程序执行 `electron.exe test/computer-use/browser.mjs --live`。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
-## 已知边界和待验证项
+## 验证边界
 
-- 在开发机上见到 ZCode 自身的 `zcode:settings-changed` 监听器数量警告。未集成 Galama 的基础构建也能复现。没有为了通过测试关闭诊断或提高警告阈值。测试期间未见它影响任务和聊天。
-- 界面测试对当前用户的旧 ZCode 项目不做清理。旧版产生的历史可继续在原位置查看。是否有新的普通会话以测试前后的数据库对比为准。
-- 目前只验证了受支持的公开网页、应用和 Windows 控件。没有测试账号登录、敏感操作、任意界面自动化和整套项目构建。请求超出实际支持范围时应由用户接手。
-- 在 Win7 机器上先检查系统组件和签名更新，使用短路径解压，先运行 Check.cmd。还要验证 DPI、中文输入、托盘、免打扰、休眠恢复、断网、证书、默认浏览器、.NET UIA、项目写回和 CLI 退出。结果请与系统版本、运行库和失败步骤一起记录。
+- SSH 检查用测试文件服务模拟已经连接的 ZCode 远程项目，后续处理使用真实 CLI。未连接真实 SSH 开发机。机器人只验证了协议、本机开关、授权和回传范围，未使用真实微信、飞书、Lark 或 Telegram 账号发送消息。
+- 在开发机见到 ZCode 自身的 `zcode:settings-changed` 监听数量警告。未集成 Galama 的基础构建也能复现。未提高阈值或屏蔽这条诊断。
+- 静态检查无法覆盖旧版系统 DLL、显卡、DPI、中文输入、证书和 TLS。还需要在 Win7 SP1 x64 上测试托盘、休眠恢复、默认浏览器、.NET UIA、联网、项目写回和 CLI 退出。
+- 在线任务和审批边界见[功能对照](parity.md)。程序完全退出后定时任务不在后台继续运行。

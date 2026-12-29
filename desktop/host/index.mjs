@@ -1,0 +1,172 @@
+// ZCode's singleton Galama host. No Electron UI imports or ordinary chat APIs.
+// This is the only owner of the assistant database, models, workers and timers.
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { channel } from '../shared/channel.mjs';
+import { windowServices } from './window-services.mjs';
+import { privateReplies } from './remote.mjs';
+import { webClient } from './web-client.mjs';
+import { Assistant } from './assistant.mjs';
+import { Luna } from './luna.mjs';
+import { Worker } from './zcode.mjs';
+import { Native } from './native.mjs';
+import { browse } from './browser.mjs';
+import { launch } from './actions.mjs';
+import { canOpen, selectedText } from './files.mjs';
+import { ensure, text } from '../shared/spec.mjs';
+
+const port = process.parentPort;
+if (!port) throw Error('ZCode host port is required');
+let agent, native, lease, pickController, pickTimer;
+const attachments = new Map();
+const windows = windowServices(privateReplies(() => agent));
+const browserContext = webClient((...args) => rpc.call(...args));
+function refresh() {
+  if (!agent || agent.closed) return;
+  const db = agent.db;
+  const busy = !!db.get("SELECT 1 FROM jobs WHERE state IN ('routing','checking','running') LIMIT 1");
+  const waiting = !!db.get(
+    "SELECT 1 FROM jobs WHERE kind!='turn' AND state IN ('waiting','attention','interrupted') LIMIT 1",
+  );
+  const unread = !!db.get('SELECT 1 FROM unread LIMIT 1');
+  rpc.event('update', { busy, unread: unread || waiting, mini: db.settings().mini });
+}
+function inform(space) {
+  if (!agent.runtime.reading() || agent.db.pref('current') !== space) rpc.event('notify', space);
+}
+function cancelPick() {
+  clearTimeout(pickTimer);
+  pickController?.abort();
+  pickController = null;
+  lease?.dispose();
+  lease = null;
+}
+
+async function start({ dir, legacy, resources, exe }) {
+  ensure(!agent, '小狐娘已经启动。');
+  native = new Native();
+  const key = process.env.OPENAI_API_KEY?.trim();
+  const luna = new Luna(key, {
+      onUsage: usage => {
+        if (agent && !agent.closed) agent.db.usage('assistant', usage);
+      },
+    }),
+    worker = new Worker({ dir, key, resources, exe, remoteSnapshot: windows.snapshot });
+  const device = {
+    native,
+    browserContext,
+    catalog: windows.catalog,
+    skills: windows.skills,
+    remoteSnapshot: windows.snapshot,
+    browse: (...args) => browse(browserContext, ...args),
+    pickFolder: startAt => rpc.call('pickFolder', startAt),
+    take(id, space) {
+      const item = attachments.get(id);
+      if (item?.space === space) {
+        attachments.delete(id);
+        return item.file;
+      }
+    },
+    openWeb: url => rpc.call('openWeb', url),
+    launch: (name, signal) => launch(join(resources, 'native', 'launch.exe'), name, signal),
+    openFile(path) {
+      ensure(canOpen(path), '请另存或预览此文件。');
+      return rpc.call('openFile', path);
+    },
+    reveal: path => rpc.call('reveal', path),
+    exportFile: (file, bytes) =>
+      rpc.call('exportFile', { file: { path: file.path, title: file.title }, bytes }),
+  };
+  agent = new Assistant({ dir, legacy, luna, worker, device, update: refresh, notify: inform });
+  await agent.runtime.open();
+  agent.start();
+  refresh();
+  return { runtime: 'galama', version: 1 };
+}
+async function act(input) {
+  const a = input.action;
+  const { db } = agent;
+  if (a === 'snapshot')
+    return {
+      ...agent.snapshot(input.space, input.count, input.mini, input.cursor, input.fileCount, input.pastCount),
+      panelVisible: db.pref('panelVisible') !== false,
+    };
+  if (a === 'panel') {
+    db.pref('panelVisible', !!input.visible);
+    return;
+  }
+  if (a === 'copy') {
+    const message = db.get('SELECT body FROM messages WHERE space=? AND n=?', input.space, input.n);
+    ensure(message, '找不到对应消息。');
+    return message.body;
+  }
+  if (a === 'cancelPick') {
+    cancelPick();
+    return;
+  }
+  if (a === 'pick') {
+    cancelPick();
+    const controller = (pickController = new AbortController());
+    const picked = await native.pick(controller.signal, delay => rpc.event('pick', delay));
+    if (controller.signal.aborted) {
+      picked.dispose();
+      return;
+    }
+    lease = picked;
+    lease.id = randomUUID();
+    pickTimer = setTimeout(cancelPick, 120000);
+    return { id: lease.id, ...lease.target };
+  }
+  if (a === 'perform') {
+    ensure(lease && input.id === lease.id && input.confirm === true, '选取已过期，请重新选取。');
+    const selected = lease;
+    lease = null;
+    clearTimeout(pickTimer);
+    const kind = selected.target.kind;
+    try {
+      await selected.perform(
+        kind,
+        kind === 'fill' ? text(input.body, 2000, '待填文字') : selected.target.name,
+      );
+      agent.db.say(
+        agent.db.pref('current'),
+        'assistant',
+        kind === 'fill' ? '已填写选中的文本框，回读一致。' : '已调用选中的按钮，请核对窗口里的结果。',
+      );
+      refresh();
+    } finally {
+      selected.dispose();
+    }
+    return;
+  }
+  return agent.act(input);
+}
+
+const rpc = channel(data => port.postMessage(data), {
+  start,
+  act,
+  checkAutomation: () => native.check(),
+  async send({ input, file }) {
+    if (file) attachments.set(input.attachment, { space: input.space, file });
+    try {
+      const id = await agent.act(input);
+      return { id, n: agent.db.job(id).payload.n };
+    } finally {
+      attachments.delete(input.attachment);
+    }
+  },
+  selected: path => selectedText(path),
+  visibility(active) {
+    agent.runtime.visibility(!!active, agent.db.pref('current'));
+    refresh();
+  },
+  async close() {
+    cancelPick();
+    windows.close();
+    await Promise.allSettled([agent?.close(), native?.dispose()]);
+  },
+});
+port.on('message', ({ data, ports }) => {
+  if (data?.type === 'galama:window') windows.attach(data.id, ports[0]);
+  else rpc.receive(data);
+});

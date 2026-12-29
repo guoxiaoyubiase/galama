@@ -1,7 +1,7 @@
 // PET is another presentation of the same composer, inside the ZCode window.
 import { $, element, svg, span, btn, icon, safely } from './dom.js';
 import { bridge, act } from './bridge.js';
-import { ongoing, needed, states } from '../shared.mjs';
+import { ongoing, needed, states } from '../shared/labels.mjs';
 import { art } from './art.js';
 
 export function createMini() {
@@ -61,7 +61,7 @@ export function createMini() {
       .filter(n => !jobs.some(j => j.id === n.job))
       .map(n => {
         const j = data.jobs.find(job => job.id === n.job && job.kind !== 'turn');
-        return { id: j?.id, space: n.space, title: j?.title || n.title, sub: n.body };
+        return { id: j?.id, space: n.space, n: n.n, title: j?.title || n.title, sub: n.body };
       });
     return active.concat(unread).slice(0, 5);
   }
@@ -96,7 +96,7 @@ export function createMini() {
         const item = element('button', 'miniItem', span(entry.title), element('small', 'ell', entry.sub));
         item.onclick = safely(async () => {
           if (entry.space !== data.space.id) await act('switch', { id: entry.space });
-          open(entry.id);
+          open(entry.id || (entry.n ? { space: entry.space, message: entry.n } : undefined));
         });
         updates.append(item);
       }

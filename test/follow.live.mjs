@@ -3,8 +3,8 @@ import { mkdtemp, writeFile, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { Assistant } from '../desktop/assistant.mjs';
-import { Luna } from '../desktop/luna.mjs';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { Luna } from '../desktop/host/luna.mjs';
 if (!process.argv.includes('--live')) process.exit(0);
 const test = await mkdtemp(join(process.env.GALAMA_TEST_DIR || tmpdir(), 'follow-'));
 const dir = join(test, 'local'),

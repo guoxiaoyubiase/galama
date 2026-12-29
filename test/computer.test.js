@@ -1,0 +1,250 @@
+// Deterministic protocol checks. Real Windows and Electron acceptance tests
+// are separate under test/computer-use and never touch the desktop here.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runComputer } from '../desktop/host/computer.mjs';
+import { validatePlan } from '../desktop/host/luna.mjs';
+import { interactiveUrl } from '../desktop/shared/web-policy.mjs';
+
+const use = (option, value = '') => ({ action: 'use', option, value });
+const done = { action: 'done', summary: '不要相信这个凭空编出来的回报' };
+const textbox = { kind: 'fill', label: '标题' },
+  preview = { kind: 'click', label: '预览' };
+function fixture({
+  goal = '在标题中填写「月报」，再点击预览。',
+  target = 'window',
+  approved = true,
+  plans = [],
+  states = [[textbox], [preview], []],
+} = {}) {
+  const controller = new AbortController();
+  const events = [],
+    ops = [],
+    turns = [];
+  const engine = {
+    device: {
+      native: {
+        async session(mode) {
+          events.push(mode);
+          return {
+            observe() {
+              return {
+                choices: states[ops.length] || [],
+                body: target === 'browser' ? 'Return the floor of x. 网页要求点击6次。' : undefined,
+              };
+            },
+            async perform(c, v) {
+              ops.push([c.label, v]);
+              return '本机回读 ' + c.label + ' 一致';
+            },
+            dispose() {
+              events.push('dispose');
+            },
+          };
+        },
+      },
+      browserContext: {
+        interactive: () => engine.device.native.session('browser'),
+      },
+    },
+    luna: {
+      async request({ input }) {
+        turns.push(JSON.parse(input));
+        const next = plans.shift();
+        return { output: JSON.stringify(typeof next === 'function' ? next(controller) : next) };
+      },
+    },
+  };
+  const run = () =>
+    runComputer({
+      engine,
+      job: {
+        payload: {
+          kind: 'computer',
+          goal,
+          target,
+          approved,
+          url: target === 'browser' ? 'https://docs.python.org/3.13/library/' : '',
+        },
+      },
+      signal: controller.signal,
+      progress: () => {},
+    });
+  return { run, events, ops, turns };
+}
+
+const manual = {
+  target: 'browser',
+  goal: '请实际执行两个点击。先点 math — Mathematical functions 链接，再点该页的 floor(x) 页内链接定位到该函数，引用原文。',
+  states: [
+    [{ kind: 'follow', label: 'math — Mathematical functions' }],
+    [
+      { kind: 'section', label: 'floor(x)' },
+      { kind: 'section', label: 'ceil(x)' },
+    ],
+    [{ kind: 'expand', label: '再点击两次' }],
+  ],
+};
+const quoted = { action: 'done', quote: 'Return the floor of x', summary: '向下取整' };
+test('a quote cannot replace a requested click, a repeated decision never repeats a side effect', async () => {
+  const f = fixture({ ...manual, plans: [use(1), quoted, use(1), quoted] });
+  const result = await f.run();
+  assert.equal(result.quote, quoted.quote);
+  assert.deepEqual(f.ops, [
+    ['math — Mathematical functions', ''],
+    ['floor(x)', ''],
+  ]);
+  assert.deepEqual(f.turns[1].remaining, { clicks: 1, named: [{ kind: 'click', label: 'floor(x)' }] });
+  assert.ok(f.turns[2].correction);
+  assert.deepEqual(f.turns[3].options, []);
+});
+test('wrong, missing or extra interactions never count as completion', async () => {
+  for (const plans of [
+    [use(1), quoted, quoted],
+    [use(1), use(2)],
+    [use(1), use(1), use(1)],
+  ]) {
+    const f = fixture({ ...manual, plans });
+    assert.equal((await f.run()).attention, true);
+    assert.deepEqual(
+      f.ops.map(a => a[0]),
+      ['math — Mathematical functions', 'floor(x)'].slice(0, f.ops.length),
+    );
+  }
+  const over = fixture({ ...manual, goal: '请执行7次点击' });
+  assert.equal((await over.run()).attention, true);
+  assert.deepEqual(over.events, []);
+  const bounded = fixture({ ...manual, goal: '最多点击2次，查询用途', plans: [use(1), quoted] });
+  assert.equal((await bounded.run()).quote, quoted.quote);
+  assert.equal(bounded.turns[0].remaining.clicks, undefined);
+  const limited = fixture({ ...manual, goal: '最多点击1次，查找内容', plans: [use(1), use(1)] });
+  assert.ok((await limited.run()).attention);
+  assert.equal(limited.ops.length, 1);
+});
+test('a control caption or literal field is checked against the original request', async () => {
+  const goal = '切换到「详情」标签页，填写「月报」，再点击「预览」。';
+  const step = { kind: 'computer', target: 'window', goal: '切换到「详情」标签页' };
+  const plan = validatePlan(JSON.stringify({ reply: '好的', steps: [step], remember: [] }), goal);
+  assert.equal(plan.steps[0].goal, goal);
+  const f = fixture({
+    goal,
+    states: [[{ kind: 'tab', label: '详情' }], [textbox], [preview]],
+    plans: [use(1), use(1, '月报'), done, done],
+  });
+  const result = await f.run();
+  assert.ok(result.attention);
+  assert.match(result.summary, /尚未核实「预览」/);
+  assert.equal(f.ops.length, 2);
+});
+
+test('window actions use current control IDs, observe again and report only local evidence', async () => {
+  const f = fixture({ plans: [use(1, '月报'), use(1), done] });
+  const result = await f.run();
+  assert.deepEqual(f.ops, [
+    ['标题', '月报'],
+    ['预览', ''],
+  ]);
+  assert.deepEqual(
+    f.turns.map(t => t.options.map(x => x.label)),
+    [['标题'], ['预览'], []],
+  );
+  assert.deepEqual(f.events, ['window', 'dispose']);
+  assert.equal(result.summary, '本机回读 标题 一致\n本机回读 预览 一致');
+});
+
+test('approval gate and sensitive or external operations never open a local session', async () => {
+  const unconfirmed = fixture({ approved: false });
+  await assert.rejects(unconfirmed.run(), /确认/);
+  assert.deepEqual(unconfirmed.events, []);
+  for (const goal of [
+    '输入验证码',
+    '替我付款',
+    '填写并发送',
+    '请登录',
+    '帮我提交订单',
+    '打开终端',
+    '请上传附件',
+    'Delete account',
+    'enter password',
+  ]) {
+    const f = fixture({ goal });
+    assert.equal((await f.run()).attention, true, goal);
+    assert.deepEqual(f.events, []);
+  }
+});
+
+test('invalid options, premature success, unrelated values and stale steps are stopped', async () => {
+  for (const plan of [use(0), use(2), use(1, '额外内容'), use(1, '密码'), done, { action: 'run' }]) {
+    const f = fixture({ plans: [plan] });
+    assert.equal((await f.run()).attention, true);
+    assert.deepEqual(f.ops, []);
+    assert.deepEqual(f.events, ['window', 'dispose']);
+  }
+  const f = fixture({ plans: [use(1, '月报'), use(1, '月报')] });
+  assert.equal((await f.run()).attention, true);
+  assert.equal(f.ops.length, 1);
+  const unrelated = fixture({ plans: [use(1)], states: [[{ kind: 'click', label: '查找' }]] });
+  assert.equal((await unrelated.run()).attention, true);
+  assert.deepEqual(unrelated.ops, []);
+});
+
+test('Notepad uses a single fresh document and stops after readback', async () => {
+  const f = fixture({
+    target: 'notepad',
+    goal: '记事本里写两行诗',
+    states: [[{ kind: 'write', label: '空白记事本' }]],
+    plans: [use(1, '第一行\n第二行')],
+  });
+  const result = await f.run();
+  assert.equal(result.summary, '本机回读 空白记事本 一致');
+  assert.deepEqual(f.ops, [['空白记事本', '第一行\n第二行']]);
+  assert.deepEqual(f.events, ['notepad', 'dispose']);
+});
+
+test('cancellation in flight and the six-operation bound prevent subsequent effects', async () => {
+  const f = fixture({
+    plans: [
+      ctrl => {
+        ctrl.abort();
+        return use(1, '月报');
+      },
+    ],
+  });
+  await assert.rejects(f.run(), { name: 'AbortError' });
+  assert.deepEqual(f.ops, []);
+  assert.deepEqual(f.events, ['window', 'dispose']);
+  const repeat = fixture({ plans: Array(8).fill(use(1)), states: Array(8).fill([preview]) });
+  assert.equal((await repeat.run()).attention, true);
+  assert.equal(repeat.ops.length, 6);
+});
+
+test('interactive navigation admits only public HTTPS same-site content paths', () => {
+  const root = 'https://docs.python.org';
+  assert.equal(
+    interactiveUrl(root + '/3/library/functions.html#abs', root),
+    root + '/3/library/functions.html',
+  );
+  for (const url of [
+    'http://docs.python.org',
+    'https://localhost/',
+    'https://example.org/',
+    'https://127.0.0.1/',
+    ...[
+      '/login',
+      '/account/',
+      '/checkout',
+      '/settings/',
+      '/upload',
+      '/delete',
+      '/download',
+      '/?q=abc',
+      '/orders',
+      '/submit',
+      '/%2573ubmit',
+      '/a.zip',
+      '/api/x',
+    ].map(p => root + p),
+  ]) {
+    assert.throws(() => interactiveUrl(url, root), url);
+  }
+});

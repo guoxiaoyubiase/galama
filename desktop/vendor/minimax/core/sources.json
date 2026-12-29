@@ -1,0 +1,82 @@
+{
+  "workline": {
+    "source": "bunny/orchestration/workline.service.ts",
+    "sha256": "d44e7ae83e4323d5fdefe7a9af71b968d1da99fdacf3de2049b1374111c7221c"
+  },
+  "queue": {
+    "source": "assignment/orchestration/assignment-queue.ts",
+    "sha256": "37f03a60b4bcd3ea71faa61cd7de298751d015d0d8fcb7e2b7adcc077949384b"
+  },
+  "contracts": {
+    "source": "assignment/contracts.ts",
+    "sha256": "d715a54fe725b10413498b18476f15cf3d394098e944d3c4771bf89675c9b672"
+  },
+  "schedule": {
+    "source": "bunny/orchestration/schedule-space-label.ts",
+    "sha256": "f591f0123fa1e9001a0fa3ea8a64ca78a2b7f4ceda8671769449c2e2c0c02e61"
+  },
+  "labels": {
+    "source": "coordinator-text/events.ts",
+    "sha256": "58e6113bcea6033f1b4bca1eda02d1641c1a10924069e8e7147c436aff031586"
+  },
+  "task-delta": {
+    "source": "assignment/state/task-delta.ts",
+    "sha256": "5646900b3d40ff914acb46b4c52787d6d1b095357006445c1ab9f6c664a6c235"
+  },
+  "state-labels": {
+    "source": "coordinator-text/state-block.ts",
+    "sha256": "1f910991764b35e5de3c22a6c171c07656cac3090059b3a229066b0ae83d6c08"
+  },
+  "reaction": {
+    "source": "bunny/reactions/reaction-values.ts",
+    "sha256": "1b241bf707870480ddf2748ee03882d1690b0eac2cc62a754316d43aeb0ac18a"
+  },
+  "icon": {
+    "source": "../../../shared/src/project-icon.ts",
+    "sha256": "411378c9d53bb4f3e7d1080100187d3d21d51995343f402b21ba91a284a06158"
+  },
+  "context-delta": {
+    "source": "assignment/state/context-delta.ts",
+    "sha256": "24065271d3c372b5dc8c57e980f1179d33b88ffc916dce81c158272bcfacbe19"
+  },
+  "space-context": {
+    "source": "session-system/files/library/space-context.ts",
+    "sha256": "fdf87efc82c939bef4705fdd0baeef149b6ebf5d9c46498967c6a589ba2d90a9"
+  },
+  "scheduler": {
+    "source": "../infra/scheduler/index.ts",
+    "sha256": "424959ff8d4dfe9d2cc44cc5890b283b2a11c7d54efe493881c5209312897641"
+  },
+  "cron": {
+    "source": "cron/orchestration/schedule.ts",
+    "sha256": "6101d572e3eea5f686097847a26440901f5c37975fe10048207c32ae969027b0"
+  },
+  "bunny-service": {
+    "source": "bunny/orchestration/bunny.service.ts",
+    "sha256": "e978f83a199e6775d5656b720ef71d7175e3e0b0af769feb53a18b48c9eada43"
+  },
+  "bunny-contracts": {
+    "source": "bunny/contracts.ts",
+    "sha256": "2e9c78686e8f8ce79f8fb18a0e3590f96d65fac46a975b8af39ebe15d61982a9"
+  },
+  "activity": {
+    "source": "assignment/orchestration/activity.service.ts",
+    "sha256": "fe86d72cc0df5f06a18c86e9bfa8e782c8ca954334bfae837dc7a31b12c17f55"
+  },
+  "transitions": {
+    "source": "session-system/assignment-tasks/repo/transitions.ts",
+    "sha256": "32ecc6e01995c95f798c55694dc5c6cee88b667513a964d095fb8e922c7d5096"
+  },
+  "verdict": {
+    "source": "session-system/assignment-tasks/repo/verdict.ts",
+    "sha256": "9a46ef0e033e278b2ff796c899b5f113453505bca6dd9ad5608d0cd12ee0ec34"
+  },
+  "verdict-gate": {
+    "source": "assignment/verdict/verdict-gate.ts",
+    "sha256": "7bf92c2e8d2da72fa54b3ab06d9ade15c8310ca9cf3bd7c9fab3a0941fe34876"
+  },
+  "review-budget": {
+    "source": "assignment/verdict/review-give-up.ts",
+    "sha256": "86fe1cdd66b1a40ecc279e88050a1b0dbe533d9c0ae48dc5c554acfc54eca46b"
+  }
+}

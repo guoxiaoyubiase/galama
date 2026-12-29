@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id);
 const sheet = $('sheet');
 let toastTimer;
 const paths = {
+  react: 'M20.5 10.5a9 9 0 1 1-7-7M8 14q4 5 8 0M9 10h.1M15 10h.1M19 1v6M16 4h6',
   more: 'M5 12h.1m6.9 0h.1m6.9 0h.1',
   pane: 'M3 6a2.6 2.6 0 1 0 5.2 0A2.6 2.6 0 1 0 3 6M12 6h9M3 17a2.6 2.6 0 1 0 5.2 0A2.6 2.6 0 1 0 3 17M12 17h9',
   reply: 'M4 5v6a3 3 0 0 0 3 3h13m-5-5 5 5-5 5',
@@ -37,6 +38,7 @@ const paths = {
   play: 'M6 4v16l14-8z',
   stop: 'M6 6h12v12H6z',
   check: 'M4 13l5 5L20 6',
+  shield: 'M12 3 4 6v5c0 5.5 3.8 8.5 8 10 4.2-1.5 8-4.5 8-10V6L12 3z M8.8 11.7l2.1 2.2 4.5-4.7',
   code: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
   search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
   rotate: 'M3 11a9 9 0 0 1 15-5l2 2m0-5v5h-5M21 13a9 9 0 0 1-15 5l-2-2m0 5v-5h5',

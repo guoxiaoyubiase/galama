@@ -1,14 +1,19 @@
+import './core.mjs';
 // Check the packaged import graph, not just the working directory.
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
-import { poses } from '../desktop/shared.mjs';
+import { poses } from '../desktop/shared/labels.mjs';
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 const manifest = JSON.parse(read('package.json'));
 assert.equal(manifest.name, 'galama');
-for (const name of ['done-checks', 'review-tier']) {
+for (const part of ['LICENSE', 'croner.js']) {
+  const dist = part === 'LICENSE' ? '' : 'dist/';
+  assert.equal(read('desktop/vendor/croner/' + part), read('node_modules/croner/' + dist + part));
+}
+for (const name of ['done-checks', 'review-tier', 'memory-ledger', 'recall-core']) {
   const file = 'desktop/vendor/minimax/' + name;
   const generated =
     '// Generated from MiniMax Code ' +
@@ -27,13 +32,43 @@ const inspect = (entry, platform) =>
     metafile: true,
     external: platform === 'node' ? ['electron'] : [],
   });
-const main = await inspect('desktop/main.mjs', 'node');
+const windowHost = await inspect('desktop/window/index.mjs', 'node');
+assert.doesNotMatch(
+  Buffer.from(windowHost.outputFiles[0].contents).toString(),
+  /node:sqlite|node:child_process|node:fs|from ["']electron["']/,
+);
+const main = await inspect('desktop/main/index.mjs', 'node');
+const diagnostic = await inspect('desktop/main/diagnostics.mjs', 'node');
+const host = await inspect('desktop/host/index.mjs', 'node');
+assert.doesNotMatch(Buffer.from(host.outputFiles[0].contents).toString(), /from ["']electron["']/);
 const browser = await inspect('desktop/ui/app.js', 'browser');
+// Prove the process boundaries on the source graph before tree shaking.
+for (const [layer, result, allowed] of [
+  ['main', main, ['main', 'shared']],
+  ['diagnostic', diagnostic, ['main', 'shared']],
+  ['host', host, ['host', 'shared', 'vendor']],
+  ['window', windowHost, ['window', 'shared']],
+  ['ui', browser, ['ui']],
+]) {
+  for (const path of Object.keys(result.metafile.inputs)) {
+    if (layer === 'ui' && path === 'desktop/shared/labels.mjs') continue;
+    assert.ok(
+      allowed.some(dir => path.startsWith('desktop/' + dir + '/')),
+      layer + ' may not load ' + path,
+    );
+  }
+}
 const sources = readdirSync('desktop', { recursive: true }).map(f => 'desktop/' + f.replaceAll('\\', '/'));
 const scripts = sources.filter(s => /\.(mjs|js|cjs)$/.test(s));
-const preload = 'desktop/zcode-preload.cjs';
+const preload = 'desktop/preload/index.cjs';
 assert.deepEqual(
-  [...new Set([...Object.keys(main.metafile.inputs), ...Object.keys(browser.metafile.inputs), preload])].sort(),
+  [
+    ...new Set(
+      [main, diagnostic, host, windowHost, browser]
+        .flatMap(result => Object.keys(result.metafile.inputs))
+        .concat(preload),
+    ),
+  ].sort(),
   scripts.sort(),
 );
 execFileSync(process.execPath, ['--check', preload], { windowsHide: true });
@@ -52,7 +87,18 @@ const [version, bundled, length] = JSON.parse(
   execFileSync('python', ['-c', python], { encoding: 'utf8', windowsHide: true }),
 );
 assert.equal(version, manifest.version);
-assert.deepEqual(bundled, [...Object.keys(main.metafile.inputs), ...assets].sort());
+for (const name of [
+  'out/main/galama.mjs',
+  'out/main/galama-check.mjs',
+  'out/host/galama.mjs',
+  'out/host/galama-window.mjs',
+])
+  assert.ok(bundled.includes(name));
+assert.deepEqual(
+  bundled.filter(f => f.endsWith('.png')),
+  assets.map(x => x.replace('desktop/', 'out/renderer/galama/')),
+);
+assert.ok(bundled.every(x => x.endsWith('.png') || x.endsWith('.mjs')));
 assert.ok(length < 160 * 1024, 'Do not embed artwork or third-party runtimes inside the UI');
 const html = read('desktop/ui/index.html');
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);

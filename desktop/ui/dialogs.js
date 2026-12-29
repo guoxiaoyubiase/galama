@@ -1,8 +1,9 @@
+import { worklineDialog } from './worklines.js';
+import { permissions } from '../shared/labels.mjs';
 import { previewTable } from './format.js';
 import { act } from './bridge.js';
 import {
   setting,
-  $,
   element,
   span,
   para,
@@ -20,10 +21,159 @@ import {
   size,
 } from './dom.js';
 export async function dialogContents(ui, p, { add, go, small, title }) {
-  const { state, sid, showPanel, closePanel, updateSettings, ask, refresh, back, renderPanel, hideRail, wide } =
-    ui;
+  const {
+    state,
+    sid,
+    showPanel,
+    closePanel,
+    updateSettings,
+    ask,
+    refresh,
+    back,
+    renderPanel,
+    hideRail,
+    wide,
+  } = ui;
   const { name, args: a } = p,
     s = state.settings;
+  if (name === 'permission') {
+    for (const [mode, [name, description]] of Object.entries(permissions)) {
+      add(
+        row(state.permission === mode ? 'check' : 'shield', name, description, async () => {
+          await act('permission', { mode });
+          closePanel();
+          await refresh();
+        }),
+      );
+    }
+    add(
+      rule(),
+      para('仅影响小狐娘接下来的请求。网页操作、远程项目、运行测试、写回原件和私聊任务仍需在电脑上确认。'),
+    );
+    return title;
+  }
+  if (name === 'usage') {
+    const records = await act('usage');
+    const groups = new Map();
+    for (const r of records) {
+      const label = (r.role === 'worker' ? '后台 ZCode' : '管家与复核') + ' · ' + r.model;
+      const total = groups.get(label) || { tokens: 0, calls: 0 };
+      total.tokens += r.tokens;
+      total.calls += r.calls;
+      groups.set(label, total);
+    }
+    if (!groups.size) add(para('还没有调用用量记录。'));
+    for (const [label, total] of groups)
+      add(row('activity', label, total.calls + ' 次 · ' + total.tokens.toLocaleString() + ' tokens'));
+    add(
+      rule(),
+      para(
+        '按本机日期统计，包含已回报用量的返工和复核。异常中断、未回报用量的调用可能缺失。费用以模型服务账单为准。',
+      ),
+    );
+    return title;
+  }
+  if (name === 'skills') {
+    const items = await act('skills', { space: sid() });
+    add(para('只在本次消息中使用。已启用的 ZCode 文本技能会随请求发给模型，不能自动授权执行。'));
+    for (const item of items)
+      add(
+        row('file', '@' + item.name, [item.scope, item.description].filter(Boolean).join(' · '), () =>
+          ui.useSkill(item.name),
+        ),
+      );
+    if (items.length === 2) add(para('在 ZCode 中启用技能，或关联带 .zcode/skills 的项目。'));
+    return title;
+  }
+  if (name === 'remote') {
+    const r = state.remote;
+    const pair = async mode => {
+      await act('pairing', { mode, space: sid(), id: r.id, confirm: mode === 'grant' });
+      if (mode !== 'open') closePanel();
+      await refresh();
+    };
+    add(
+      para(
+        '复用 ZCode 已绑定的微信、飞书、Lark 或 Telegram 机器人，仅接受所有者私聊。请先在 ZCode 中配置机器人。',
+        'ink',
+      ),
+    );
+    if (r.phase === 'off') {
+      add(
+        para(
+          '将与「' +
+            state.space.title +
+            '」共享对话和记忆，私聊提问会使用模型额度。后台操作都要在这台电脑上确认。',
+        ),
+        actions(btn('允许一次配对', null, () => pair('open'), 'primary')),
+      );
+    } else {
+      add(section(r.title));
+      if (r.phase === 'linked') {
+        const description =
+          '开启后，仅将新私聊请求的待确认提醒、长任务提示和结果文字回传原私聊。可能包含项目内容。每条请求最多跟进两小时，关闭页面所在的 ZCode 窗口或断开连接后停止回传。文件留在电脑上。';
+        add(
+          para(
+            r.channel +
+              '已配对。私聊发送“小狐娘 ”加上请求，发送“小狐娘 进度”查看最近三条私聊的结果。执行前仍需在电脑上确认。',
+          ),
+        );
+        const toggle = async () => {
+          await act('pairing', {
+            mode: 'returns',
+            id: r.id,
+            space: sid(),
+            enabled: !r.returns,
+            confirm: true,
+          });
+          closePanel();
+          await refresh();
+        };
+        if (r.current)
+          add(
+            row(
+              'bell',
+              '自动回传结果',
+              r.returns ? '已开启 · 点击关闭' : '已关闭 · 点击设置',
+              r.returns ? toggle : () => ask('开启私聊回传', description, toggle, '允许回传'),
+            ),
+            para(description),
+          );
+        else add(para('切换到关联的对话后可管理结果回传。'));
+      } else {
+        add(para('在 ' + dateStamp(r.until) + ' 前，用绑定的机器人私聊发送“小狐娘 配对”。'));
+        if (r.phase === 'request') {
+          add(
+            para(
+              '收到' +
+                r.channel +
+                '请求。确认后，这段对话和记忆会用于回答私聊，回复可能包含项目内容。仅在刚刚由你发起时允许。',
+              'ink',
+            ),
+          );
+          if (r.current) add(actions(btn('允许此私聊', null, () => pair('grant'), 'primary')));
+          else add(para('请先切换到发起配对的对话再确认。'));
+        }
+      }
+      add(actions(btn(r.phase === 'linked' ? '断开私聊' : '取消配对', null, () => pair('close'), 'danger')));
+    }
+    return title;
+  }
+  if (
+    [
+      'project',
+      'catalog',
+      'lines',
+      'line',
+      'editLine',
+      'models',
+      'decisions',
+      'handoff',
+      'plans',
+      'moveDelivery',
+    ].includes(name)
+  )
+    return worklineDialog(ui, p, { add, small, title });
   if (name === 'menu') {
     small('edit', '新对话', showPanel('conversation'));
     add(
@@ -33,6 +183,7 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
         if (!s.mini) toast('切到其他 ZCode 页面时会显示小狐娘。');
       }),
       row('activity', '活动', null, showPanel('activity')),
+      row('folder', '我的事项', null, showPanel('lines')),
       row('file', '文件', null, showPanel('files')),
       row('memory', '记忆', null, showPanel('memory')),
       row('settings', '自定义', null, showPanel('settings')),
@@ -42,6 +193,13 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       }),
       rule(),
       section('对话'),
+      state.home &&
+        sid() !== state.home &&
+        row('chat', '回到主对话', null, async () => {
+          await act('home');
+          closePanel();
+          await refresh();
+        }),
     );
     const input = field('', '搜索对话和消息', 120);
     input.type = 'search';
@@ -72,13 +230,8 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       for (const h of hits)
         matches.append(
           row('chat', h.title, h.preview, async () => {
-            ui.page = Math.max(90, Math.min(400, h.depth || 90));
+            ui.seek(h.id, h.n);
             await go(h.id);
-            const n = $('thread').querySelector('[data-n="' + h.n + '"]');
-            if (n) {
-              n.scrollIntoView({ block: 'center' });
-              n.animate([{ opacity: 0.4 }, { opacity: 1 }], { duration: 600 });
-            } else if (h.n) toast('已切换对话。这条记录在较早的历史里。');
           }),
         );
       if (!hits.length) matches.append(para('没有找到匹配的消息。'));
@@ -117,53 +270,13 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
         state.space.root || '让 ZCode 在项目副本里工作',
         showPanel('project'),
       ),
-      row('pick', '操作电脑', '选取窗口中的按钮或输入框', showPanel('pick')),
+      row('folder', '我的事项', '设置长期目标、简报和关联项目', showPanel('lines')),
+      row('file', '选择技能', '输入 @ 或 $技能名 使用', showPanel('skills')),
+      row('pick', '操作电脑', '可直接发消息操作，也可手动选取控件', showPanel('pick')),
       rule(),
       row('file', '查看交付文件', null, showPanel('files')),
-      row('bell', '提醒与跟进', null, showPanel('activity')),
+      row('bell', '提醒与跟进', null, showPanel('plans')),
     );
-  } else if (name === 'project') {
-    if (state.space.root) {
-      title = state.space.root;
-      add(
-        para('已关联这个项目。原文件会留在原处，改动需要你预览并确认写回。', 'ink'),
-        btn(
-          '断开项目',
-          'x',
-          () =>
-            ask(
-              '断开项目',
-              '将停止这个项目的执行和文件跟进，已交付的文件仍会保留。',
-              async () => {
-                await act('disconnect', { space: sid() });
-                closePanel();
-              },
-              '断开',
-              true,
-            ),
-          'danger',
-        ),
-      );
-    } else {
-      add(
-        para(
-          '选择一个本地文件夹。派发项目任务时，ZCode 会读取经过筛选的文本副本，所需内容可能发送给 OpenAI。请只选择适合分享的项目。',
-          'ink',
-        ),
-        para('改动先在副本中交付。只有你确认后，才会逐个写回原项目。'),
-        actions(
-          btn(
-            '选择文件夹',
-            'folder',
-            async () => {
-              await act('connect', { space: sid() });
-              closePanel();
-            },
-            'primary',
-          ),
-        ),
-      );
-    }
   } else if (name === 'sent') {
     const f = await act('sentFile', { space: sid(), id: a.id });
     title = f.title;
@@ -246,7 +359,20 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
             'div',
             'main',
             span(m.fact, 'plainText'),
-            element('small', '', dateStamp(m.ts) + ' · ' + (m.origin ? '来自对话' : '手动保存')),
+            element(
+              'small',
+              '',
+              [
+                dateStamp(m.ts),
+                { correction: '纠正', constraint: '约束', open_question: '待决定', context_gap: '已定事项' }[
+                  m.kind
+                ] || (m.origin ? '来自对话' : '手动保存'),
+                m.expires ? '到期 ' + dateStamp(m.expires) : '',
+                state.lines.find(x => x.id === m.line)?.name,
+              ]
+                .filter(Boolean)
+                .join(' · '),
+            ),
           ),
           icon('edit', '编辑记忆', showPanel('editMem', { memory: m, title: '编辑记忆' })),
           icon('remove', '忘记', () =>
@@ -275,7 +401,9 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
           '本段历史仍可查看。小狐娘将不再参考之前的聊天，已保存的记忆继续生效。',
           async () => {
             await act('reset', { space: sid() });
+            ui.seek(sid());
             closePanel();
+            await refresh();
           },
           '重新开始',
         ),

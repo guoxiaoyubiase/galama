@@ -1,12 +1,12 @@
-import { follow } from '../desktop/follow.mjs';
+import { follow } from '../desktop/host/follow.mjs';
 // Real, metered dialogues. Uses a temporary profile and a clock controlled by the test.
 import { mkdtemp } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as wait } from 'node:timers/promises';
 import assert from 'node:assert/strict';
-import { Assistant } from '../desktop/assistant.mjs';
-import { Luna } from '../desktop/luna.mjs';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { Luna } from '../desktop/host/luna.mjs';
 if (!process.argv.includes('--live')) process.exit(0);
 const dir = await mkdtemp(join(process.env.GALAMA_TEST_DIR || tmpdir(), 'turns-'));
 let now = new Date(2026, 10, 12, 20, 3, 0).getTime(),

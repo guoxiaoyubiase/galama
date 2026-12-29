@@ -1,8 +1,10 @@
 // UI tests run the delivered Windows executable with a fresh profile.
 // A real model call is possible only when --live is explicitly supplied.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -62,38 +64,7 @@ const enableErrors = p => {
     }
   });
 };
-const boot = async () => {
-  app = await _electron.launch({
-    executablePath: exe,
-    env,
-    cwd: profile,
-    chromiumSandbox: true,
-    timeout: 30000,
-    args: [
-      '--force-device-scale-factor=1',
-      '--disable-background-networking',
-      '--disable-extensions',
-      '--user-data-dir=' + zprofile,
-      '--lang=zh-CN',
-      ...(shortcut ? ['--galama'] : []),
-      ...(live ? [] : ['--proxy-server=http://127.0.0.1:9']),
-    ],
-  });
-  page = await app.firstWindow({ timeout: 30000 });
-  page.setDefaultTimeout(10000);
-  enableErrors(page);
-  const actual = await app.evaluate(({ app }) => app.getPath('userData'));
-  assert.equal(actual, zprofile);
-  await page.waitForLoadState('domcontentloaded');
-  await app.evaluate(({ BrowserWindow }) => {
-    const w = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('/renderer/index.html'));
-    if (w) {
-      if (w.isMaximized()) w.unmaximize();
-      w.setContentSize(1260, 816);
-      w.showInactive();
-    }
-  });
-  nav = page.getByTestId(baseline ? 'plugin-store-sidebar-open' : 'galama-sidebar-open');
+async function onboard() {
   for (let i = 0; i < 48 && !(await nav.isVisible()); i++) {
     for (const text of ['使用 API key', '暂时跳过', '跳过', 'Use API key', 'Skip for now', 'Skip']) {
       const el = page.getByText(text, { exact: true }).first();
@@ -107,6 +78,44 @@ const boot = async () => {
     await sleep(450);
   }
   await sleep(550);
+}
+const boot = async () => {
+  app = await _electron.launch({
+    executablePath: exe,
+    env,
+    cwd: profile,
+    chromiumSandbox: true,
+    timeout: 30000,
+    args: [
+      '--force-device-scale-factor=1',
+      '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-extensions',
+      '--user-data-dir=' + zprofile,
+      '--lang=zh-CN',
+      ...(shortcut ? ['--galama'] : []),
+      ...(live ? [] : ['--proxy-server=http://127.0.0.1:9']),
+    ],
+  });
+  page = await app.firstWindow({ timeout: 30000 });
+  page.setDefaultTimeout(18000);
+  enableErrors(page);
+  const actual = await app.evaluate(({ app }) => app.getPath('userData'));
+  assert.equal(actual, zprofile);
+  await page.waitForLoadState('domcontentloaded');
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find(w =>
+      w.webContents.getURL().includes('/renderer/index.html'),
+    );
+    if (w) {
+      if (w.isMaximized()) w.unmaximize();
+      w.setContentSize(1260, 816);
+      w.showInactive();
+    }
+  });
+  nav = page.getByTestId(baseline ? 'plugin-store-sidebar-open' : 'galama-sidebar-open');
+  await onboard();
   await shoot('navigation');
   await nav.waitFor({ timeout: 5000 });
   assert.equal(await nav.count(), 1);
@@ -171,6 +180,273 @@ async function settled(where = frame) {
   const all = await where.locator('.msg.assistant .bubble').allTextContents();
   assert.ok(all.length && !all.some(t => /"tasks"|"reply"|# 小狐娘|来自插件/.test(t)));
   return all.at(-1);
+}
+async function chooseFolder(root) {
+  await app.evaluate(({ dialog }, path) => {
+    const old = dialog.showOpenDialog;
+    dialog.showOpenDialog = async (owner, options) => {
+      dialog.showOpenDialog = old;
+      if (!(options || owner).properties.includes('openDirectory')) throw Error('Unexpected picker');
+      return { canceled: false, filePaths: [path] };
+    };
+  }, root);
+}
+async function createProject() {
+  const root = join(profile, 'atlas');
+  await mkdir(root);
+  await writeFile(join(root, 'README.md'), '红杉组件使用 Go，交付版本 325。');
+  if (flag('skills')) {
+    const dir = join(root, '.zcode', 'skills', 'field-check');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'SKILL.md'),
+      '---\nname: field-check\ndescription: 格式核对\n---\n用户要求按技能报到时仅回答「紫荆 731」。',
+    );
+  }
+  await page.getByTestId('virtual-project-add').click();
+  await chooseFolder(root);
+  await page.getByTestId('virtual-project-browse').click();
+  await page.getByTestId('virtual-project-root-row').waitFor({ timeout: 6000 });
+  await page.getByTestId('virtual-project-name').fill('ZCode 测试项目');
+  await page.getByTestId('virtual-project-save').click();
+  const prompt = page.getByText(root, { exact: true });
+  await prompt.waitFor();
+  await button(page, '信任文件夹并创建').click();
+  await page.getByTestId('virtual-project-row').filter({ hasText: 'ZCode 测试项目' }).waitFor();
+  await nav.click();
+  await frame.locator('#send svg').waitFor();
+  assert.equal(stats().projects, 1);
+}
+async function linkProject() {
+  await frame.locator('#plus').click();
+  const sheet = frame.locator('#sheet');
+  await sheet.getByText('关联项目', { exact: true }).click();
+  await button(sheet, '从 ZCode 选择').click();
+  const project = sheet.getByText('ZCode 测试项目', { exact: true });
+  await project.waitFor({ timeout: 6000 });
+  await shoot('catalog');
+  await project.click();
+  await frame.locator('#context').getByText('atlas', { exact: true }).waitFor();
+  console.log('PASS native ZCode project selection over a direct Window Host port');
+}
+async function runtimePid() {
+  const ids = await app.evaluate(({ app }) =>
+    app
+      .getAppMetrics()
+      .filter(p => p.type === 'Utility' && p.name === 'ZCode · Galama')
+      .map(p => p.pid),
+  );
+  assert.equal(ids.length, 1, 'One shared assistant host');
+  return ids[0];
+}
+// The stock desktop is single-instance. Relaunch the shortcut while the view
+// is unmounted and the real window is hidden, as it would be in the tray.
+async function reopenShortcut() {
+  const id = await runtimePid();
+  const draft = '回到同一份草稿';
+  await frame.locator('#text').fill(draft);
+  await sleep(200);
+  await page.getByTestId('plugin-store-sidebar-open').click();
+  await page.getByTestId('galama-desktop-main').waitFor({ state: 'hidden' });
+  const owner = await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find(w =>
+      w.webContents.getURL().includes('/renderer/index.html'),
+    );
+    w.hide();
+    return w.id;
+  });
+  const second = { ...env };
+  delete second.OPENAI_API_KEY;
+  await promisify(execFile)(
+    exe,
+    ['--user-data-dir=' + zprofile, '--galama', '--disable-background-networking'],
+    {
+      cwd: profile,
+      env: second,
+      windowsHide: true,
+      timeout: 20000,
+    },
+  );
+  await frame.locator('#send svg').waitFor();
+  assert.equal(await frame.locator('#text').inputValue(), draft);
+  await frame.locator('#text').fill('');
+  assert.equal(await runtimePid(), id);
+  assert.deepEqual(
+    await app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .filter(w => w.isVisible())
+        .map(w => w.id),
+    ),
+    [owner],
+  );
+  console.log('PASS second shortcut reuses original desktop, draft and singleton host');
+}
+async function recovery() {
+  const id = await runtimePid();
+  // This intentionally terminates only the isolated QA utility owned by
+  // this fresh Electron instance, after checking identity in the main process.
+  await app.evaluate(
+    ({ app }, { id, zprofile }) => {
+      if (
+        app.getPath('userData') !== zprofile ||
+        !app.getAppMetrics().some(p => p.type === 'Utility' && p.name === 'ZCode · Galama' && p.pid === id)
+      )
+        throw Error('QA child mismatch');
+      process.kill(id);
+    },
+    { id, zprofile },
+  );
+  await sleep(2500);
+  const fresh = await runtimePid();
+  assert.notEqual(fresh, id);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await onboard();
+  await page.getByTestId('galama-sidebar-open').click({ timeout: 20000 });
+  await frame.locator('#send svg').waitFor();
+  if (flag('catalog'))
+    await frame
+      .locator('#context')
+      .getByText(flag('chief') ? '2 个项目' : 'atlas', { exact: true })
+      .waitFor();
+  assert.equal(await runtimePid(), fresh);
+  await frame.locator('#plus').click();
+  const sheet = frame.locator('#sheet');
+  await sheet.getByText(flag('catalog') ? '管理项目' : '关联项目', { exact: true }).click();
+  await button(sheet, '从 ZCode 选择').click();
+  await sheet.getByText(/没有其他 ZCode 项目/).waitFor();
+  await button(sheet, '关闭').click();
+  console.log('PASS new host after failure, same host after reload, restored Window Host port');
+}
+async function coordination() {
+  const rail = frame.locator('#railBody'),
+    sheet = frame.locator('#sheet');
+  const tab = name => frame.getByRole('tab', { name, exact: true }).click();
+  const dismiss = () => button(sheet, '关闭').click();
+  await tab('自定义');
+  await rail.getByText('模型搭配', { exact: true }).click();
+  for (const name of ['管家模型 ID', '任务模型 ID'])
+    assert.equal(await sheet.getByLabel(name).inputValue(), 'gpt-6-luna');
+  const check = async (profile, a, w) => {
+    await sheet.getByLabel('模型预设').selectOption(profile);
+    assert.equal(await sheet.getByLabel('管家推理强度').inputValue(), a);
+    assert.equal(await sheet.getByLabel('任务推理强度').inputValue(), w);
+  };
+  await check('fast', 'low', 'low');
+  await check('deep', 'high', 'high');
+  await check('balanced', 'auto', 'medium');
+  await button(sheet, '保存').click();
+  await rail.getByText(/均衡 · gpt-6-luna/).waitFor();
+  await rail.getByText('模型搭配', { exact: true }).click();
+  assert.equal(await sheet.getByLabel('模型预设').inputValue(), 'balanced');
+  assert.equal(await sheet.getByLabel('任务推理强度').inputValue(), 'medium');
+  await dismiss();
+  console.log('PASS three model presets and persisted coordinator / worker effort');
+  const parallel = rail.locator('label').filter({ hasText: '后台并发上限' }).locator('select');
+  await parallel.selectOption('4');
+  await sleep(250);
+  assert.equal(await parallel.inputValue(), '4');
+  await tab('活动');
+  for (const [index, [name, body]] of [
+    ['atlas', '红杉组件使用 Go，交付版本 325。'],
+    ['pole', '石竹组件使用 Python，交付版本 817。'],
+  ].entries()) {
+    if (index === 0 && flag('catalog')) {
+      await linkProject();
+      continue;
+    }
+    const root = join(profile, name);
+    await mkdir(root);
+    await writeFile(join(root, 'README.md'), body);
+    await chooseFolder(root);
+    await frame.locator('#plus').click();
+    await sheet.getByText(index ? '管理项目' : '关联项目', { exact: true }).click();
+    await button(sheet, index ? '再关联一个项目' : '选择文件夹').click();
+    await frame
+      .locator('#context')
+      .getByText(index ? '2 个项目' : name, { exact: true })
+      .waitFor();
+  }
+  await rail.getByText('我的事项', { exact: true }).click();
+  await sheet.locator('#panelBody').getByText('新建事项', { exact: true }).click();
+  await sheet.getByLabel('事项名称').fill('双端交付核对');
+  await sheet.getByLabel('希望达成的目标').fill('根据项目内的 README 核对发布版本');
+  await sheet.getByLabel(/事项简报/).fill('一个组件一行。');
+  const approved = '版本号保持原文。';
+  await writeFile(join(profile, 'pole', 'AGENTS.md'), approved + '\n其他不需要导入的约定。');
+  await button(sheet, '项目约定').last().click();
+  const text = sheet.getByLabel('项目根目录 AGENTS.md');
+  await text.evaluate((el, length) => el.setSelectionRange(0, length), approved.length);
+  await button(sheet, '加入简报').click();
+  assert.equal(await sheet.getByLabel(/事项简报/).inputValue(), '一个组件一行。\n' + approved);
+  console.log('PASS only chosen AGENTS.md text enters the workline brief');
+  const choices = sheet.getByRole('checkbox');
+  assert.equal(await choices.count(), 2);
+  for (const item of await choices.all()) await item.check();
+  await shoot('line-edit');
+  await button(sheet, '保存').click();
+  await frame.locator('#context').getByText('双端交付核对', { exact: true }).waitFor();
+  console.log('PASS coordinator settings, two real project roots, create a pinned workline');
+  if (live) {
+    await send(
+      '请分别派发两项并行的只读任务，让 ZCode 读取 atlas 和 pole 项目各自的 README.md，找出组件名、语言和版本号。等这两项都返回之后，用真实结果汇总成一份 Excel 表格，三列是组件名、语言和版本号。',
+    );
+    const approve = frame.locator('#thread .workCard').getByText('确认执行', { exact: true });
+    await approve.nth(1).waitFor({ timeout: 90000 });
+    const requests = await frame.locator('#thread .workCard .summary').allTextContents();
+    assert.equal(requests.length, 2);
+    for (const name of ['atlas', 'pole']) assert.ok(requests.some(x => x.includes('「' + name + '」')));
+    await shoot('line-confirm');
+    await approve.first().click();
+    await approve.first().click();
+    if (flag('reopen')) await reopenShortcut();
+    const table = frame.locator('#thread .fileCard table').last();
+    const blocker = frame.locator('#thread .workCard').getByText('查看前一步', { exact: true }).first();
+    await Promise.race([
+      table.waitFor({ timeout: 220000 }),
+      blocker.waitFor({ timeout: 220000 }).then(() => {
+        throw new Error('A prerequisite failed review');
+      }),
+    ]);
+    await frame
+      .locator('#thread .msg.assistant')
+      .filter({ has: frame.locator('table') })
+      .getByText('已完成', { exact: true })
+      .last()
+      .waitFor({ timeout: 6000 });
+    const rows = await table
+      .locator('tr')
+      .evaluateAll(lines => lines.map(line => Array.from(line.cells, el => el.textContent)));
+    assert.equal(rows.length, 3);
+    assert.deepEqual(
+      rows.slice(1).sort(),
+      [
+        ['红杉组件', 'Go', '325'],
+        ['石竹组件', 'Python', '817'],
+      ].sort(),
+    );
+    await frame.locator('#thread .msg.assistant').last().hover();
+    await frame.locator('#thread .msg.assistant').last().getByRole('button', { name: '用表情回应' }).click();
+    await frame.locator('.reactionPicker:visible').getByText('👍', { exact: true }).click();
+    await frame.locator('.meta .reaction').waitFor();
+    await shoot('line-delivered');
+    await tab('文件');
+    await rail.locator('.fileLine').first().waitFor();
+    await tab('活动');
+    console.log('PASS UI approved reads and verified real Excel output, local reaction and workline files');
+  }
+  await frame.locator('#context').getByText('双端交付核对', { exact: true }).click();
+  await sheet.getByText('关联项目', { exact: true }).waitFor();
+  assert.match(await sheet.innerText(), /atlas、pole/);
+  if (live) {
+    await sheet.getByText('最新进展', { exact: true }).waitFor();
+    assert.ok((await sheet.locator('.fileCard').count()) >= 1);
+  }
+  await shoot('line-detail');
+  await dismiss();
+  await button(frame, '取消固定事项').click();
+  await rail.getByText('我的事项', { exact: true }).waitFor();
+  assert.equal(await frame.locator('#thread .workCard').count(), 0);
+  console.log('PASS workline detail, progress, project restrictions and unpinning');
 }
 async function quick() {
   await send('你好，请记住我的称呼是星河。');
@@ -395,6 +671,18 @@ async function appearance() {
   console.log('PASS six distinct portraits, rotation and both themes');
 }
 async function pet() {
+  const workIds = () => {
+    const db = new DatabaseSync(join(profile, 'Galama', 'data', 'galama.db'), { readOnly: true });
+    try {
+      return db
+        .prepare("SELECT id FROM jobs WHERE kind!='turn' ORDER BY rowid")
+        .all()
+        .map(j => j.id);
+    } finally {
+      db.close();
+    }
+  };
+  const existing = workIds();
   const mini = page.frameLocator('[data-galama-mini]');
   const active = page.getByTestId('galama-desktop-main');
   const elsewhere = page.getByText('自动化', { exact: true }).first();
@@ -460,9 +748,9 @@ async function pet() {
     const reply = await mini.locator('.miniItem').first().locator('small').textContent();
     assert.match(reply, expected);
     await mini.locator('.miniItem').first().click();
-    await frame.locator('.msg.assistant .bubble').waitFor();
+    await frame.locator('.msg.assistant .bubble').last().waitFor();
     assert.equal(await frame.locator('.msg.assistant .bubble').last().textContent(), reply);
-    assert.equal(await frame.locator('#rail .jobLine').count(), 0);
+    assert.deepEqual(workIds(), existing);
     console.log('Verified mini reply:', reply);
   } else {
     await button(mini, '收起输入栏').click();
@@ -472,9 +760,14 @@ async function pet() {
   }
   await active.waitFor();
   await page.locator('[data-galama-mini]').waitFor({ state: 'detached' });
+  // A receipt is emitted only for an actually visible reply after a short dwell.
+  await sleep(850);
   await elsewhere.click();
   await mini.locator('#miniTools button').first().waitFor();
-  assert.equal(await mini.locator('.miniBadge').count(), 0);
+  if (flag('history')) {
+    assert.equal(await mini.locator('.miniBadge').innerText(), '99+');
+    console.log('PASS PET retains the unread count outside the viewport');
+  } else assert.equal(await mini.locator('.miniBadge').count(), 0);
   await mini.locator('#avatar').hover();
   await button(mini, '隐藏迷你界面').click();
   await page.locator('[data-galama-mini]').waitFor({ state: 'detached' });
@@ -486,6 +779,21 @@ async function pet() {
   await nav.click();
   await frame.locator('#send svg').waitFor();
   console.log('PASS optional PET, same composer, return to main view and hide');
+}
+async function interactWeb() {
+  await send(
+    '@browser-use 请在 https://docs.python.org/3.13/library/ 上实际依次执行两个点击。先点击 math — Mathematical functions 链接，再点击该页的 floor(x) 页内链接定位到该函数，然后说明用途并引用一句原文。',
+  );
+  const card = frame.locator('.workCard');
+  await card.waitFor({ timeout: 60000 });
+  assert.match(await card.innerText(), /隔离浏览器/);
+  await card.getByText('确认执行', { exact: true }).click();
+  await sleep(700);
+  const result = await settled();
+  await shoot('interact');
+  assert.match(result, /已定位并回读「floor\(x\)」/i);
+  assert.match(await frame.locator('.quotation').last().innerText(), /floor of x|largest integer/i);
+  console.log('PASS @browser-use in packaged app with two navigations and a verified quote');
 }
 async function readWeb() {
   await send(
@@ -505,9 +813,95 @@ async function readWeb() {
   assert.match(await frame.locator('.sources button').last().getAttribute('title'), /pathlib\.html/);
   console.log('PASS real public page reading, verified quote and multiple pages');
 }
+
+async function seedHistory() {
+  const { Store } = await import('../desktop/host/store.mjs');
+  const db = new Store(join(profile, 'Galama', 'data'));
+  try {
+    const space = db.pref('current');
+    db.tx(() => {
+      for (let n = 1; n <= 620; n++)
+        db.say(
+          space,
+          n % 2 ? 'user' : 'assistant',
+          n === 163 ? '冬青签收单的编号是 7128' : n === 244 ? '覆核过的交付凭证' : '项目进度消息 ' + n,
+          null,
+          { folded: n === 244 },
+        );
+      db.say(space, 'user', '可以继续看上次的票据吗？', null, {
+        reference: { message: 163, title: '查阅签收单' },
+      });
+    });
+    if (flag('materials')) {
+      const { materialize } = await import('../desktop/host/actions.mjs');
+      for (const text of ['白松回执 719', '苦橙回执 532']) {
+        const file = await materialize(db.dir, { format: 'note', title: '收据', content: text });
+        const job = db.create(space, 'document', '本机存档', 'done', { format: 'note' });
+        db.file(job, file.title, file.path, file.size, file.digest, file.meta);
+        db.say(space, 'assistant', '已交付', job.id);
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+async function checkHistory() {
+  const thread = frame.locator('#thread');
+  const locate = n => thread.locator('[data-n="' + n + '"]');
+  const latest = locate(621);
+  await latest.waitFor();
+  assert.equal(await locate(163).count(), 0);
+  const unread = frame.locator('#unread');
+  await unread.waitFor();
+  assert.ok(parseInt(await unread.innerText(), 10) > 200);
+  await unread.click();
+  await locate(2).waitFor();
+  await frame.locator('#jump').click();
+  await latest.waitFor();
+  console.log('PASS background replies beyond the viewport remain unread and first unread is reachable');
+  await latest.getByText('查阅签收单').click();
+  await locate(163).waitFor();
+  assert.match(await locate(163).innerText(), /7128/);
+  await button(thread, '查看更早的消息').click();
+  await locate(36).waitFor();
+  await button(thread, '查看后续消息').click();
+  await locate(163).waitFor();
+  await frame.locator('#jump').click();
+  await latest.waitFor();
+  await button(frame, '菜单').click();
+  const sheet = frame.locator('#sheet');
+  await sheet.getByRole('searchbox').fill('交付凭证');
+  await sheet.getByText('覆核过的交付凭证', { exact: true }).click();
+  await locate(244).waitFor();
+  await shoot('history-match');
+  await frame.locator('#jump').click();
+  await latest.waitFor();
+  assert.equal(await locate(244).count(), 0);
+  console.log(
+    'PASS old quote, back/forward, exact folded search result and return to latest in 621 messages',
+  );
+  if (flag('materials')) {
+    await frame.locator('#text').fill('查看之前交付的收据.txt，告诉我上面的回执编号。');
+    await frame.locator('#text').press('Enter');
+    const choices = thread
+      .locator('.msg.assistant')
+      .filter({ hasText: '我找到了几份' })
+      .locator('button.reference');
+    await choices.nth(1).waitFor();
+    assert.equal(await choices.count(), 2);
+    await choices.nth(1).click();
+    await sheet.getByText('白松回执 719', { exact: true }).waitFor();
+    await button(sheet, '引用这份文件').click();
+    await frame.locator('#replying').getByText('收据.txt', { exact: true }).waitFor();
+    await button(frame, '取消引用').click();
+    console.log('PASS same-name local result pick, verified preview, quote and deselect');
+  }
+}
 try {
+  if (flag('history')) await seedHistory();
   await boot();
   if (!baseline) {
+    const originalPid = await runtimePid();
     await frame.locator('#text').fill('主页面还没有发送的文字');
     await button(frame, '菜单').click();
     assert.equal(
@@ -554,12 +948,70 @@ try {
           .sort(),
       );
     const original = await windows();
+    if (flag('policy')) {
+      const sheet = frame.locator('#sheet');
+      for (const label of ['主动询问', '智能授权', '始终授权常规操作', '跟随全局']) {
+        await button(frame, '授权模式').click();
+        await sheet.getByText(label, { exact: true }).click();
+        await frame.locator('#permission[title$="' + label + '"]').waitFor();
+      }
+      console.log('PASS four modes with persistent selection');
+    }
+    if (flag('pairing')) {
+      const sheet = frame.locator('#sheet');
+      await frame.getByRole('tab', { name: '自定义' }).click();
+      await frame.locator('#railBody').getByText('远程协作', { exact: true }).click();
+      await button(sheet, '允许一次配对').click();
+      await sheet.getByText(/小狐娘 配对/).waitFor();
+      await button(sheet, '取消配对').click();
+      await frame.locator('#railBody').getByText('未启用', { exact: true }).waitFor();
+      await frame.getByRole('tab', { name: '活动' }).click();
+      console.log('PASS opt-in and cancel before any external connection');
+    }
+    if (flag('history')) await checkHistory();
+    if (flag('native')) {
+      const sheet = frame.locator('#sheet');
+      await frame.locator('#plus').click();
+      await sheet.getByText('操作电脑', { exact: true }).click();
+      await button(sheet, '开始选取').click();
+      await sheet
+        .locator('#pickHint')
+        .filter({ hasText: /还剩 [45] 秒/ })
+        .waitFor();
+      // Confirm the bundled helper starts; cancel before it samples any target.
+      await button(sheet, '关闭').click();
+      await sheet.waitFor({ state: 'hidden' });
+      console.log('PASS packaged UIA compiler and countdown, cancelled before reading a target');
+    }
+    if (flag('catalog')) await createProject();
     const before = stats();
+    if (flag('reopen') && !(live && flag('chief'))) await reopenShortcut();
+    if (flag('catalog') && !flag('chief')) await linkProject();
+    if (flag('chief')) await coordination();
+    if (flag('skills')) {
+      await frame.locator('#text').fill('@');
+      const choice = frame.locator('#sheet').getByText('@field-check', { exact: true });
+      await choice.waitFor();
+      await shoot('skills');
+      await choice.click();
+      assert.equal(await frame.locator('#text').inputValue(), '@field-check ');
+      if (live) {
+        await send('@field-check 按这个技能报到，只回复对应的名称和号码，不安排工作。');
+        assert.match(await settled(), /紫荆\s*731/);
+        console.log('PASS real ZCode SKILL.md used by the assistant');
+      }
+      await frame.locator('#text').fill('/new-bunny');
+      await frame.locator('#text').press('Enter');
+      await frame.getByText(/新一段对话已开始/).waitFor();
+      await frame.locator('#context').getByText('atlas', { exact: true }).waitFor();
+      console.log('PASS @ picker, reset keeps project bindings');
+    }
     if (flag('pet')) await pet();
     if (flag('image')) await vision();
-    if (live && !flag('image') && !flag('pet')) {
+    if (live && !flag('skills') && !flag('image') && !flag('pet') && !flag('chief')) {
       if (flag('work')) await revision();
       else if (flag('browse')) await readWeb();
+      else if (flag('interact')) await interactWeb();
       else if (flag('open-browser')) {
         await send('帮我打开浏览器');
         const result = await settled();
@@ -567,6 +1019,17 @@ try {
         await shoot('browser');
         assert.match(result, /新窗口|已在前台/);
       } else await quick();
+    }
+    assert.equal(await runtimePid(), originalPid);
+    if (flag('recovery')) await recovery();
+    if (flag('policy') && live) {
+      await frame.getByRole('tab', { name: '自定义' }).click();
+      await frame.locator('#railBody').getByText('模型用量', { exact: true }).click();
+      const sheet = frame.locator('#sheet');
+      await sheet.getByText(/管家与复核 · gpt-6-luna/).waitFor();
+      if (flag('chief')) await sheet.getByText(/后台 ZCode · gpt-6-luna/).waitFor();
+      console.log('Metered', await sheet.locator('.row').allInnerTexts());
+      await button(sheet, '关闭').click();
     }
     const after = stats();
     console.log('ZCode Desktop tables', before, after);
@@ -576,7 +1039,7 @@ try {
     assert.equal(await page.locator('[data-side-pane-tab-id^="extension-view:galama"]').count(), 0);
   }
 } catch (e) {
-  console.log('FAIL', e.message.slice(0, 420), errors.slice(0, 7));
+  console.log('FAIL', e.message.slice(0, 1300), errors.slice(0, 7));
   if (page) await shoot('exception').catch(() => {});
   process.exitCode = 1;
 } finally {

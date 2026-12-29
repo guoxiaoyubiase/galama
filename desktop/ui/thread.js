@@ -1,6 +1,6 @@
 import { messageText } from './format.js';
 import { jobIconOf } from './work.js';
-import { states, scheduled, busy } from '../shared.mjs';
+import { states, scheduled, busy, networks } from '../shared/labels.mjs';
 import { act } from './bridge.js';
 import { $, element, svg, span, toast, btn, icon, dateStamp, timeOnly } from './dom.js';
 function message(ui, m, prior, items, files) {
@@ -16,10 +16,20 @@ function message(ui, m, prior, items, files) {
   }
   const user = m.role === 'user';
   const n = element('div', 'msg ' + (user ? 'user' : 'assistant'));
-  n.dataset.n = m.n;
   const reference =
     m.extra.reference ||
-    (j && ['assignment', 'watch', 'schedule', 'research', 'digest'].includes(j.kind)
+    (j &&
+    [
+      'assignment',
+      'watch',
+      'schedule',
+      'research',
+      'digest',
+      'routine',
+      'report',
+      'compose',
+      'computer',
+    ].includes(j.kind)
       ? { job: j.id, title: j.title }
       : null);
   if (reference) n.append(referenceLink(reference));
@@ -37,6 +47,12 @@ function message(ui, m, prior, items, files) {
     } else if (m.extra.filename)
       bubble.prepend(element('span', 'fileName', svg('paper'), span(m.extra.filename)));
     n.append(bubble);
+  }
+  if (m.extra.choices) {
+    for (const [i, item] of m.extra.choices.entries()) {
+      const label = [i + 1 + ' · ' + item.title, item.matter, dateStamp(item.ts)].filter(Boolean).join(' · ');
+      n.append(referenceLink({ ...item, title: label }));
+    }
   }
   if (m.extra.quote) n.append(element('div', 'quotation', m.extra.quote));
   if (m.extra.links?.length) {
@@ -63,7 +79,12 @@ function message(ui, m, prior, items, files) {
     if (busy(j)) n.append(jobCard(j));
     else {
       for (const f of files.get(j.id) || []) n.append(fileCard(f));
-      if (scheduled(j) || j.kind === 'reminder' || ['interrupted', 'failed'].includes(j.state)) {
+      if (
+        j.question ||
+        scheduled(j) ||
+        j.kind === 'reminder' ||
+        ['interrupted', 'failed'].includes(j.state)
+      ) {
         const actions = controls(j, true);
         if (actions) n.append(actions);
       }
@@ -77,7 +98,7 @@ function message(ui, m, prior, items, files) {
       );
     }
   } else if (related) {
-    if (m.extra.alarm) {
+    if (m.extra.alarm || (m.extra.nudge && related.question)) {
       const c = controls(related, true);
       if (c) n.append(c);
     }
@@ -87,6 +108,7 @@ function message(ui, m, prior, items, files) {
   }
   if (m.extra.remembered > 0) meta.append(btn('已记住', 'memory', () => openPanel('memory'), 'linkButton'));
   if (m.extra.imported && !prior?.extra.imported) meta.append('旧版记录');
+  if (networks[m.extra.provider]) meta.append('来自' + networks[m.extra.provider] + '私聊');
   if (!j || !busy(j)) {
     const copy = icon(
       'copy',
@@ -98,6 +120,34 @@ function message(ui, m, prior, items, files) {
       'linkButton copy',
     );
     const tools = element('div', 'messageTools');
+    if (!user && !m.extra.private) {
+      const react = async emoji => {
+        await act('react', { space: m.space, n: m.n, emoji });
+        await ui.refresh();
+      };
+      if (m.emoji) {
+        const badge = btn(m.emoji, null, () => react(''), 'reaction');
+        badge.title = '撤回表情';
+        meta.prepend(badge);
+      }
+      const picker = element('div', 'reactionPicker');
+      picker.hidden = true;
+      for (const face of ['👍', '❤️', '😄', '🎉', '🤔', '👎'])
+        picker.append(btn(face, null, () => react(face === m.emoji ? '' : face), 'reaction'));
+      const toggle = icon('react', '用表情回应', () => {
+        picker.hidden = !picker.hidden;
+      });
+      tools.append(toggle, picker);
+      tools.onfocusout = e => {
+        if (!tools.contains(e.relatedTarget)) picker.hidden = true;
+      };
+      tools.onkeydown = e => {
+        if (e.key === 'Escape') {
+          picker.hidden = true;
+          toggle.focus();
+        }
+      };
+    }
     if (!m.extra.private && m.n > state.space.since)
       tools.append(
         icon('reply', '引用回复', () =>
@@ -117,16 +167,17 @@ export function createThread() {
   let lastItem = 0,
     rendered = '';
   return function conversation(ui, changed) {
-    const { state, sid, myTurns, page, more, nearBottom, end, hist, celebrate } = ui;
-    const msgs = state.messages;
+    const { state, sid, myTurns, more, nearBottom, end, hist, celebrate } = ui;
+    const msgs = state.messages.filter(m => !m.extra.folded || m.n === state.paging.match);
     const work = state.jobs.filter(j => j.space === sid());
-    const turns = myTurns();
-    const empty = !msgs.length && !turns.length;
+    const turns = state.paging.newer ? [] : myTurns();
+    const empty = !msgs.length && !turns.length && !state.paging.older && !state.paging.newer;
     $('shell').classList.toggle('empty', empty);
     const sig = JSON.stringify([
       sid(),
+      state.paging,
       state.space.since,
-      msgs.map(m => [m.n, m.ts, m.role, m.job, m.body.length]),
+      msgs.map(m => [m.n, m.ts, m.role, m.job, m.body.length, m.emoji]),
       work.map(j => [j.id, j.rev]),
       state.files.map(f => [f.id, f.applied]),
       state.uploads?.map(f => f.id),
@@ -137,7 +188,12 @@ export function createThread() {
     const atEnd = nearBottom(),
       offset = hist.scrollHeight - hist.scrollTop;
     const last = msgs.at(-1);
-    if (!changed && last?.n > lastItem && last?.job && work.some(j => j.id === last.job && j.state === 'done'))
+    if (
+      !changed &&
+      last?.n > lastItem &&
+      last?.job &&
+      work.some(j => j.id === last.job && j.state === 'done')
+    )
       celebrate();
     const sent = last?.role === 'user' && last.n !== lastItem;
     lastItem = last?.n || 0;
@@ -148,8 +204,14 @@ export function createThread() {
       files.get(f.job).push(f);
     }
     const list = [];
-    if (msgs.length >= page && page < 400)
-      list.push(element('div', 'event', btn('查看更早的消息', null, more, 'linkButton')));
+    if (state.paging.older)
+      list.push(
+        element(
+          'div',
+          'event',
+          btn('查看更早的消息', null, () => more(false), 'linkButton'),
+        ),
+      );
     let previous;
     for (const m of msgs) {
       if (
@@ -158,9 +220,19 @@ export function createThread() {
         dateStamp(previous.ts, false) !== dateStamp(m.ts, false)
       )
         list.push(element('div', 'stamp', dateStamp(m.ts)));
-      list.push(message(ui, m, previous, map, files));
+      const node = message(ui, m, previous, map, files);
+      node.dataset.n = m.n;
+      list.push(node);
       previous = m;
     }
+    if (state.paging.newer)
+      list.push(
+        element(
+          'div',
+          'event historyLater',
+          btn('查看后续消息', null, () => more(true), 'linkButton'),
+        ),
+      );
     if (turns.length) {
       const dots = element('span', 'pulse', element('i'), element('i'), element('i'));
       const t = element('div', 'typing', element('div', 'bubble', dots));
@@ -171,6 +243,6 @@ export function createThread() {
     $('thread').replaceChildren(...list);
     if (atEnd || changed || sent) end();
     else hist.scrollTop = hist.scrollHeight - offset;
-    $('jump').hidden = nearBottom();
+    $('jump').hidden = nearBottom() && !state.paging.newer;
   };
 }

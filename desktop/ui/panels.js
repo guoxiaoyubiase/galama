@@ -1,8 +1,8 @@
-import { poses as poseNames } from '../shared.mjs';
+import { poses as poseNames } from '../shared/labels.mjs';
 import { setting } from './dom.js';
 import { art } from './art.js';
 import { jobIconOf } from './work.js';
-import { states, ongoing, needed, scheduled } from '../shared.mjs';
+import { states, ongoing, needed, scheduled, effortLabels, modelProfiles } from '../shared/labels.mjs';
 import { act } from './bridge.js';
 import { element, svg, span, para, section, rule, actions, safely, btn, row, dateStamp } from './dom.js';
 function activity(ui, { add }) {
@@ -15,7 +15,20 @@ function activity(ui, { add }) {
         updateSettings(s.pause ? { pause: false } : { proactive: true }),
       ),
     );
-  const jobs = state.jobs.filter(j => j.kind !== 'turn');
+  const current = state.lines.find(x => x.id === state.pinned);
+  const count = state.lines.filter(x => !x.archived).length;
+  const filter = state.pinned;
+  const jobs = state.jobs.filter(j => j.kind !== 'turn' && (!filter || j.line === filter || needed(j)));
+  add(
+    row(
+      'folder',
+      current?.name || '我的事项',
+      current ? current.objective : count ? count + ' 个事项' : '',
+      ui.showPanel('lines'),
+      null,
+      svg('right'),
+    ),
+  );
   const groupJobs = (label, rows, limit = Infinity) => {
     if (!rows.length) return;
     add(section(label));
@@ -25,7 +38,15 @@ function activity(ui, { add }) {
       const info = scheduled(j) && j.at ? dateStamp(j.at) : j.note || states[j.state];
       const text = [
         place,
-        pending ? (j.state === 'waiting' ? '等你确认' : '需要关注') : j.state === 'paused' ? '已暂停' : '',
+        pending
+          ? j.question
+            ? '等你回答'
+            : j.state === 'waiting'
+              ? '等你确认'
+              : '需要关注'
+          : j.state === 'paused'
+            ? '已暂停'
+            : '',
         info,
       ]
         .filter(Boolean)
@@ -54,11 +75,16 @@ function activity(ui, { add }) {
         ),
       );
   };
-  const sorted = jobs.filter(j => ongoing(j) || scheduled(j) || needed(j) || j.state === 'failed');
+  const sorted = jobs.filter(j => ongoing(j) || scheduled(j) || needed(j));
   const priority = j =>
     needed(j) ? 0 : ongoing(j) ? 1 : j.state === 'scheduled' ? 2 : j.state === 'paused' ? 3 : 4;
   sorted.sort((a, b) => priority(a) - priority(b) || (a.at || Infinity) - (b.at || Infinity));
   groupJobs('进行中', sorted);
+  groupJobs(
+    '未完成',
+    jobs.filter(j => j.state === 'failed' && !needed(j)),
+    showPast,
+  );
   groupJobs(
     '已完成',
     jobs.filter(j => j.state === 'done'),
@@ -85,8 +111,76 @@ async function detail(ui, { add, a, go }) {
   if (!['turn', 'legacy', 'digest', 'forget'].includes(j.kind))
     add(btn('引用这项工作', 'reply', () => quote({ job: j.id }, j.space), 'pill citeWork'));
   if (j.state === 'waiting' && j.note) add(para(j.note, 'alert'));
-  if (j.goal) add(para(j.goal, 'ink'));
+  if (j.note && !ongoing(j) && j.state !== 'waiting') add(para(j.note, 'ink'));
+  if (j.goal) add(para(j.goal));
+  if (j.line && j.space === sid())
+    add(
+      row(
+        'folder',
+        ui.state.lines.find(x => x.id === j.line)?.name || '所属事项',
+        null,
+        ui.showPanel('line', { id: j.line }),
+      ),
+    );
+  if (
+    j.space === sid() &&
+    j.state === 'done' &&
+    ['assignment', 'document', 'research', 'compose', 'browse', 'computer'].includes(j.kind) &&
+    ui.state.lines.some(l => !l.archived && l.id !== j.line)
+  )
+    add(btn('调整所属事项', 'folder', ui.showPanel('moveDelivery', { job: j }), 'linkButton'));
   if (j.project) add(para(j.project));
+  if (j.buildTrigger)
+    add(
+      row(
+        'activity',
+        j.buildTrigger.file + ' · 构建失败',
+        dateStamp(j.buildTrigger.detected) + ' · ' + j.buildTrigger.evidence,
+        ui.showPanel('detail', { id: j.origin }),
+      ),
+    );
+  if (j.scheduledRun) {
+    const r = j.scheduledRun;
+    add(
+      row(
+        'time',
+        '第 ' + r.run + ' 次执行 · ' + r.frequency,
+        '计划 ' + r.dueLocal + ' · 实际触发 ' + r.firedLocal,
+        ui.showPanel('detail', { id: j.origin }),
+      ),
+    );
+  }
+  if (j.model) add(para('执行模型　' + j.model + (j.effort ? ' · 推理强度 ' + effortLabels[j.effort] : '')));
+  if (j.predecessor) add(btn('查看交接前的工作', 'back', ui.showPanel('detail', { id: j.predecessor })));
+  if (j.successor) add(btn('查看接手任务', 'right', ui.showPanel('detail', { id: j.successor })));
+  if (j.depends?.length) {
+    add(section('前序工作'));
+    for (const item of j.depends)
+      add(row(jobIconOf(item), item.title, states[item.state], ui.showPanel('detail', { id: item.id })));
+  }
+  if (j.attempts?.length) {
+    add(section('执行与复核'));
+    for (const attempt of j.attempts) {
+      const d = element(
+        'details',
+        '',
+        element(
+          'summary',
+          'note',
+          (attempt.reviewOnly ? '单独复核' : '第 ' + attempt.round + ' 轮') +
+            ' · ' +
+            (attempt.passed ? '通过' : '未通过'),
+        ),
+      );
+      const info = [attempt.reason, attempt.review?.note, attempt.build?.summary, attempt.build?.output]
+        .filter(Boolean)
+        .join('\n');
+      d.append(element('pre', 'readout', info || '已检查交付文件'));
+      add(d);
+    }
+  }
+  if (j.build) add(para(j.build.summary, 'ink'));
+  if (j.kind === 'routine') add(para('到期后在项目的临时副本中独立执行，再将交付带回当前对话。'));
   if (j.kind === 'schedule') add(para('每次查询会调用模型和网页搜索，可能产生费用。'));
   if (j.kind === 'watch')
     add(
@@ -98,7 +192,7 @@ async function detail(ui, { add, a, go }) {
       ),
     );
   if (j.repeat && j.repeat !== 'once')
-    add(para('重复频率　' + ({ daily: '每天', weekdays: '工作日', weekly: '每周' }[j.repeat] || '')));
+    add(para('重复频率　' + j.period + (j.runs ? ' · 已触发 ' + j.runs + ' 次' : '')));
   const c = controls(j);
   if (j.state === 'attention' || j.state === 'interrupted') {
     const done = btn('已查看，归档', null, () => jobAction(j, 'dismiss'), 'pill');
@@ -109,6 +203,24 @@ async function detail(ui, { add, a, go }) {
     add(
       section(j.review.pass ? (j.use?.sampled ? '抽查通过' : '复核通过') : '复核意见'),
       para(j.review.note, 'ink'),
+    );
+  if (j.review?.references?.length) {
+    const locations = j.review.references.map(
+      r =>
+        r.file +
+        '　' +
+        (r.first === r.last ? '第 ' + r.first + ' 行' : '第 ' + r.first + '–' + r.last + ' 行'),
+    );
+    add(section('复核原文位置'), ...[...new Set(locations)].map(s => para(s)));
+  }
+  if (j.unverifiedReport)
+    add(
+      element(
+        'details',
+        '',
+        element('summary', 'note', '查看未通过复核的原始回报'),
+        para(j.unverifiedReport),
+      ),
     );
   if (j.checks?.length) {
     add(section('文件检查'));
@@ -123,13 +235,19 @@ async function detail(ui, { add, a, go }) {
         row(
           result?.passed ? 'check' : 'file',
           check.file,
-          status + ' · ' + what + ' ' + terms.join('、'),
+          (check.initial ? '首版 · ' : '') + status + ' · ' + what + ' ' + terms.join('、'),
           null,
           result?.passed ? 'done' : 'file',
         ),
       );
       if (result?.detail) add(para(result.detail));
     }
+  }
+  const originals = j.changes?.isolation?.originalPathsVerifiedUnchanged;
+  if (originals?.length || j.reads?.length) {
+    add(section('项目核对'));
+    if (j.reads?.length) add(para('已回读原文　' + j.reads.join('、')));
+    if (originals?.length) add(para('交付时确认原项目未改动　' + originals.join('、')));
   }
   if (j.use?.calls) {
     add(
@@ -158,9 +276,10 @@ async function detail(ui, { add, a, go }) {
 }
 function files(ui, { add }) {
   const { state, showPanel, showFiles, moreFiles } = ui;
-  const files = [...state.files, ...(state.uploads || []).map(u => ({ ...u, sent: true }))].sort(
-    (a, b) => b.ts - a.ts,
-  );
+  const files = [
+    ...state.files.filter(f => !state.pinned || f.line === state.pinned),
+    ...(state.pinned ? [] : state.uploads || []).map(u => ({ ...u, sent: true })),
+  ].sort((a, b) => b.ts - a.ts);
   add(section('文件'));
   for (const f of files.slice(0, showFiles)) {
     const sub = [
@@ -234,6 +353,7 @@ function settings(ui, { add }) {
     row('memory', '记忆', s.memory ? '已开启' : '已暂停', showPanel('memory'), null, svg('right')),
     rule(),
     section('后台与提醒'),
+    row('time', '定时任务', '提醒、查询、项目计划和文件跟进', showPanel('plans'), null, svg('right')),
     setting(s, updateSettings, 'proactive', '主动跟进', '提醒、计划查询、文件变化和待确认事项', 'activity'),
     setting(s, updateSettings, 'notify', '桌面通知', '只提示有新消息，不显示对话内容', 'bell'),
     row(
@@ -249,14 +369,50 @@ function settings(ui, { add }) {
     setting(s, updateSettings, 'pause', '暂停后台', '暂停新工作和提醒，仍可对话', 'pause'),
     rule(),
     section('模型与数据'),
-    row('chat', 'gpt-6-luna', state.modelReady ? '已读取当前用户的 OpenAI 密钥' : '未找到 OPENAI_API_KEY'),
+    row(
+      'chat',
+      '模型搭配',
+      state.modelPresetId
+        ? modelProfiles[state.modelPresetId].name + ' · ' + s.assistantModel
+        : s.assistantModel + ' / ' + s.workerModel,
+      showPanel('models'),
+      null,
+      svg('right'),
+    ),
+    row('activity', '模型用量', '最近 30 天', showPanel('usage'), null, svg('right')),
+    row(
+      'chat',
+      '远程协作',
+      {
+        off: '未启用',
+        open: '等待私聊配对',
+        request: '等你核对',
+        linked: state.remote.channel + ' · ' + state.remote.title,
+      }[state.remote.phase],
+      showPanel('remote'),
+      null,
+      svg('right'),
+    ),
+    choice('后台并发上限', 'parallel', {
+      1: '1',
+      2: '2',
+      3: '3',
+      4: '4',
+      6: '6',
+      8: '8',
+      12: '12',
+      16: '16',
+      20: '20',
+    }),
+    choice('项目自动返工', 'repairLimit', { 0: '关闭', 1: '最多 1 次', 2: '最多 2 次' }),
+    para(state.modelReady ? '已读取当前用户的 OpenAI 密钥' : '未找到 OPENAI_API_KEY'),
     para(
       state.modelReady
         ? '消息、相关记忆、附件和必要的项目文本会通过 OpenAI API 处理，使用你的额度。对话与交付保存在本机。'
         : '请设置当前 Windows 用户环境变量 OPENAI_API_KEY，完全退出 ZCode 后重新启动。请勿把密钥发到聊天里。',
     ),
     para(
-      '小狐娘 0.3.0　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
+      '小狐娘 0.4.0　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
     ),
   );
 }

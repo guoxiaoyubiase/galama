@@ -1,5 +1,5 @@
 import { art } from './art.js';
-import { ongoing, needed, scheduled } from '../shared.mjs';
+import { ongoing, needed, scheduled } from '../shared/labels.mjs';
 import { bridge } from './bridge.js';
 import { $, svg, span } from './dom.js';
 export function updateProfile(state, theme, activePose, poseUntil, myTurns) {

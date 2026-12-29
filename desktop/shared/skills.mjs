@@ -1,0 +1,67 @@
+// Match ZCode's enabled SKILL.md catalogue. A skill supplies text for
+// one request. It cannot register commands, grant permissions or start tools.
+import { digest, sensitive } from './content.mjs';
+import { ensure } from './spec.mjs';
+import { remoteProject } from './scope.mjs';
+const valid = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
+const builtins = [
+  {
+    name: 'computer-use',
+    description: '按你的指令操作电脑。由你确认窗口，逐步检查控件变化。',
+    scope: '内置',
+  },
+  { name: 'browser-use', description: '使用独立浏览器阅读和操作公开网页。', scope: '内置' },
+];
+export function serviceSkills(get, fallback) {
+  return async ({ roots, name }) => {
+    const items = new Map();
+    const service = get();
+    const local = roots.filter(p => !remoteProject(p));
+    for (const workspacePath of local.length ? local : [fallback]) {
+      const { skills } = await service.list({ workspacePath, provider: 'glm' });
+      for (const item of skills) {
+        if (
+          !item.enabled ||
+          !valid.test(item.name) ||
+          item.name.length > 64 ||
+          (name && name !== item.name) ||
+          builtins.some(b => b.name === item.name) ||
+          (item.scope === 'workspace' && !local.length)
+        )
+          continue;
+        const scope = { plugin: '插件', workspace: '项目', user: '用户' }[item.scope];
+        if (
+          !scope ||
+          !item.body?.trim() ||
+          item.body.length > 14000 ||
+          sensitive(item.body) ||
+          sensitive(item.description)
+        )
+          continue;
+        const id = digest(JSON.stringify([item.id, item.path, item.body]));
+        items.set(id, {
+          name: item.name,
+          scope,
+          description: String(item.description || '').slice(0, 200),
+          body: name ? item.body.trim() : undefined,
+        });
+      }
+    }
+    return [...items.values()];
+  };
+}
+export function skillName(goal) {
+  return /^[@$]([a-z][a-z0-9-]{0,63})(?=\s|$)/.exec(goal)?.[1];
+}
+export async function listSkills(device, windowId, roots, name) {
+  const builtin = builtins.find(item => item.name === name);
+  if (builtin) return builtin;
+  const found = await device.skills(windowId, { roots, name });
+  if (!name) return builtins.concat(found);
+  const items = found.filter(item => item.name === name);
+  ensure(
+    items.length === 1,
+    items.length ? '有同名技能，请在事项中选定一个项目。' : '没有这个已启用的文本技能，请在 ZCode 中检查。',
+  );
+  return items[0];
+}

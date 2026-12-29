@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import { link, mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { relativeFile, taskSpec, workerReply } from '../desktop/lib/spec.js';
-import { verifyDelivery } from '../desktop/lib/review.js';
+import { relativeFile, taskSpec, workerReply } from '../desktop/shared/spec.mjs';
+import { verifyDelivery } from '../desktop/host/review.mjs';
 
 async function project(t) {
   const dir = await mkdtemp(join(tmpdir(), 'galama-review-'));

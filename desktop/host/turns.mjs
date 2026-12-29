@@ -1,0 +1,516 @@
+import { changesSinceReply } from './state.mjs';
+import { currentLine, namedDelivery } from './recall.mjs';
+import { skillName, listSkills } from '../shared/skills.mjs';
+import { connected, lineInput, projects } from './worklines.mjs';
+import { dispatchPayload } from './dispatch.mjs';
+import {
+  canHandoff,
+  dependencyLinks,
+  blockedState,
+  pauseWork,
+  repeatAssignment,
+  setLine,
+} from './coordinator.mjs';
+// Model turns resolve references in a conversation before publishing any work.
+// All work creation, memory proposals and messages commit together.
+import { ensure, text } from '../shared/spec.mjs';
+import { verifiedFile, asText } from './files.mjs';
+import { sensitive } from '../shared/content.mjs';
+import { prepareStep, dueTime, fmt } from './actions.mjs';
+import { timing, firstOccurrence, nextOccurrence, periodText } from './schedule.mjs';
+import { scheduled } from '../shared/labels.mjs';
+
+const actionLabels = {
+  handoff: '交接',
+  stop: '取消',
+  continue: '恢复',
+  pause: '暂停',
+  snooze: '延后 15 分钟提醒',
+  reschedule: '更改时间',
+};
+const mutable = (j, action) =>
+  j &&
+  (action === 'handoff'
+    ? canHandoff(j)
+    : action === 'stop'
+      ? ['scheduled', 'paused', 'queued', 'waiting', 'running', 'checking', 'blocked'].includes(j.state)
+      : action === 'pause'
+        ? j.state === 'scheduled' ||
+          (j.kind === 'assignment' && ['blocked', 'queued', 'running', 'checking'].includes(j.state))
+        : action === 'continue'
+          ? j.state === 'paused'
+          : action === 'snooze'
+            ? j.kind === 'reminder' && ['done', 'scheduled'].includes(j.state)
+            : action === 'reschedule' &&
+              ['reminder', 'schedule', 'routine'].includes(j.kind) &&
+              scheduled(j));
+
+export function resolveReference(engine, space, ref) {
+  const db = engine.db;
+  if (ref.job) {
+    const job = db.job(ref.job);
+    ensure(
+      job.space === space.id && !['turn', 'forget', 'legacy', 'digest'].includes(job.kind),
+      '这项工作不能在这里引用。',
+    );
+    ensure(connected(db, space.id, job.payload.root), '关联项目已更改。请先切回原来的项目。');
+    ensure(!sensitive(job.title), '这项工作可能包含敏感信息，不能直接引用。');
+    if (ref.file) {
+      const f = db.get(
+        'SELECT id,title FROM files WHERE id=? AND space=? AND job=?',
+        ref.file,
+        space.id,
+        job.id,
+      );
+      ensure(f, '这份交付不属于所选工作。');
+      return { job: job.id, file: f.id, title: f.title };
+    }
+    return { job: job.id, title: job.title };
+  }
+  const m = db.get(
+    'SELECT body,extra FROM messages WHERE space=? AND n=? AND n>?',
+    space.id,
+    ref.message,
+    space.since,
+  );
+  ensure(m && !JSON.parse(m.extra).private && !sensitive(m.body), '这条消息已退出当前上下文。');
+  return { message: ref.message, title: m.body.replace(/\s+/g, ' ').slice(0, 65) };
+}
+export function submit(engine, space, a, provider) {
+  const db = engine.db;
+  const goal = text(a.goal, 7000, '消息');
+  ensure(!sensitive(goal), '消息可能包含密码、密钥或验证码。请删除后再发。');
+  ensure(
+    db.get("SELECT COUNT(*) AS count FROM jobs WHERE kind='turn' AND state='queued'").count < 12,
+    '待回复消息较多，请稍等。',
+  );
+  const reference = a.reference ? resolveReference(engine, space, a.reference) : undefined;
+  const attachment = a.attachment ? engine.device.take(a.attachment, space.id) : undefined;
+  ensure(!a.attachment || attachment, '附件已过期，请重新选择。');
+  const id = db.tx(() => {
+    const n = db.say(space.id, 'user', goal, null, { filename: attachment?.name, reference, provider });
+    return db.create(
+      space.id,
+      'turn',
+      '对话',
+      'queued',
+      {
+        n,
+        reference,
+        provider,
+        windowId: !provider && skillName(goal) ? a.windowId : undefined,
+        attachment: !!attachment,
+        root: space.root,
+        pin: db.pref('pin:' + space.id),
+        bindings: projects(db, space.id),
+      },
+      '正在排队',
+    ).id;
+  });
+  if (reference) engine.references.delete(space.id);
+  if (attachment) engine.uploads.set(id, attachment);
+  return id;
+}
+function proposedSchedule(current, change) {
+  if (!change.rule)
+    return {
+      ...current,
+      at: change.at,
+      regularAt: current.repeat === 'once' ? undefined : current.regularAt || current.at,
+    };
+  const { expression, timezone, maxRuns } = change.rule;
+  return { ...current, repeat: 'cron', expression, timezone, maxRuns, at: change.at, regularAt: undefined };
+}
+function planTimeChange(engine, item, payload) {
+  const { db } = engine,
+    job = db.job(item.id);
+  ensure(job.rev === item.rev, '这项工作刚刚变更，请核对新的计划。');
+  const current = job.payload,
+    now = engine.now();
+  if (payload.expression) {
+    const remaining = payload.remainingRuns;
+    ensure(
+      Number.isSafeInteger(remaining) && remaining >= -1 && remaining <= 10000,
+      '请指定有效的剩余次数。',
+    );
+    const zone = payload.timezone;
+    payload.rule = timing({
+      repeat: 'cron',
+      expression: payload.expression,
+      timezone: zone === 'local' ? undefined : zone || current.timezone,
+      maxRuns: remaining === -1 ? 0 : remaining ? (current.runCount || 0) + remaining : current.maxRuns,
+    });
+    payload.at = firstOccurrence(payload.rule, now);
+  } else payload.at = dueTime(payload.when, now);
+  const next = proposedSchedule(current, payload);
+  const later = nextOccurrence(next, payload.at);
+  const count = next.maxRuns ? next.maxRuns - (next.runCount || 0) : null;
+  const details = [
+    '原计划　' + periodText(current) + ' · 下次 ' + fmt(current.at),
+    payload.rule
+      ? '新计划　' + periodText(next) + (count ? ' · 剩余 ' + count + ' 次' : ' · 不限次数')
+      : current.repeat === 'once'
+        ? '更改本次时间'
+        : '仅调整下一次，之后恢复原有周期',
+    '本机时间　' + fmt(payload.at) + (later ? '、' + fmt(later) : ''),
+    job.state === 'paused' && '工作仍将暂停，恢复后才执行。',
+    job.kind !== 'reminder' && '每次执行都会使用模型额度。工作范围保持不变。',
+  ];
+  payload.content = details.filter(Boolean).join('\n');
+  payload.line = current.line;
+  payload.root = current.root;
+}
+export function confirmChange(engine, job) {
+  const db = engine.db,
+    p = job.payload;
+  const result = db.tx(() => {
+    if (job.kind === 'forget') {
+      const m = db.memories(job.space).find(m => m.id === p.memoryId);
+      if (!m) return db.finish(job, 'stopped', '这条记忆已变更，未再次操作。');
+      db.updateMemory(p.memoryId);
+      // Exclude the confirmation itself from future retrieval and search snippets.
+      db.change(job, 'running', '正在更新记忆', {});
+      return db.finish(db.job(job.id), 'done', '已忘记这条记忆，原聊天记录仍留在本机。', { private: true });
+    }
+    const j = db.job(p.ref);
+    if (j.space !== job.space || j.rev !== p.refRev || !mutable(j, p.action))
+      return db.finish(job, 'stopped', '对应工作已有变化，未执行原先的更改。');
+    if (p.action === 'handoff') {
+      const next = repeatAssignment(engine, j, p.addition, job);
+      return db.finish(job, 'done', '已把补充要求交给「' + next.title + '」，可以在这里查看进度。', {
+        related: next.id,
+      });
+    }
+    if (p.action === 'stop') engine.stop(j);
+    else if (j.kind === 'assignment' && p.action === 'pause') pauseWork(engine, j);
+    else if (j.kind === 'assignment' && p.action === 'continue') repeatAssignment(engine, j);
+    else if (p.action === 'reschedule') {
+      ensure(p.at > engine.now(), '预定时间已过，请重新指定。');
+      const updated = proposedSchedule(j.payload, p);
+      const result =
+        (p.rule ? '计划已改为 ' + periodText(updated) + '，' : '') +
+        '下次时间为 ' +
+        fmt(updated.at) +
+        (j.state === 'paused' ? '，仍在暂停中' : '') +
+        '。';
+      db.change(j, j.state, result, updated);
+      return db.finish(job, 'done', result, { related: j.id });
+    } else if (p.action === 'snooze') {
+      db.create(
+        j.space,
+        'reminder',
+        j.title,
+        'scheduled',
+        { repeat: 'once', at: engine.now() + 900000 },
+        '15 分钟后提醒',
+      );
+      if (j.state === 'scheduled' && j.payload.repeat === 'once') engine.stop(j);
+    } else
+      db.change(
+        j,
+        p.action === 'pause' ? 'paused' : 'scheduled',
+        p.action === 'pause' ? '已暂停' : '继续跟进',
+      );
+    return db.finish(job, 'done', '已' + job.title + '。');
+  });
+  engine.nextWatch = 0;
+  return result;
+}
+// A quoted delivery is a specific revision, not a fuzzy lookup by title.
+// Keep unrelated messages and summaries out of this turn entirely.
+async function turnContext(engine, thread, p, input) {
+  const db = engine.db,
+    space = thread.id;
+  const ref = p.reference && resolveReference(engine, thread, p.reference);
+  const cited = ref?.job ? db.job(ref.job) : null;
+  const active = cited?.payload.line || currentLine(db, space, p.n, p.pin, input);
+  const activities = ref ? (cited ? [cited] : []) : db.activities(space, active);
+  const context = db.context(space, p.n, activities, active);
+  const scope = lineInput(db, space, active);
+  const changes = !ref && context.memoryEnabled ? changesSinceReply(db, space, activities, scope) : null;
+  if (changes?.lines.length) context.changes = changes.lines;
+  context.projects = scope.projects;
+  context.pinned = scope.pinned;
+  context.worklines = scope.worklines;
+  if (ref) {
+    context.recall = [];
+    context.workingState = [];
+    context.worklines = [];
+  }
+  const since = db.get('SELECT ts FROM messages WHERE n=?', thread.since)?.ts || 0;
+  let prior;
+  if (ref) {
+    context.recent = [];
+    context.earlier = '';
+    if (cited) {
+      const files = db
+        .all('SELECT * FROM files WHERE space=? AND job=? ORDER BY ts,rowid', space, cited.id)
+        .filter(f => !ref.file || f.id === ref.file);
+      const evidence = [];
+      let budget = 18000;
+      for (const f of files) {
+        const meta = JSON.parse(f.meta);
+        const bytes = await verifiedFile(f);
+        const content = meta.preview ?? asText(bytes);
+        ensure(!sensitive(content), '这份交付可能包含敏感信息，未发送。');
+        const excerpt = content.slice(0, Math.min(budget, 12000));
+        evidence.push({ name: f.title, text: excerpt, truncated: excerpt.length < content.length });
+        budget -= excerpt.length;
+      }
+      context.replyTo = { ...context.activity[0], result: cited.note.slice(0, 2000), files: evidence };
+      if (files.length && cited.kind === 'assignment' && ['done', 'attention'].includes(cited.state))
+        prior = cited;
+    } else
+      context.replyTo = {
+        message: db.get('SELECT body FROM messages WHERE n=?', ref.message).body.slice(0, 7000),
+      };
+  } else {
+    prior = db.get(
+      "SELECT j.id,j.title FROM jobs j WHERE j.space=? AND j.kind='assignment' AND j.state IN ('done','attention') AND j.ts>? AND (? IS NULL OR json_extract(j.payload,'$.line')=?) AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.job=j.id AND (json_extract(m.extra,'$.noMemory') OR json_extract(m.extra,'$.private'))) AND EXISTS(SELECT 1 FROM files f WHERE f.job=j.id) ORDER BY j.updated DESC,j.rowid DESC LIMIT 1",
+      space,
+      since,
+      active,
+      active,
+    );
+    if (
+      context.memoryEnabled &&
+      !p.provider &&
+      !/\.\w{1,14}/.test(input) &&
+      /上[一次份张个]|刚才|改成|改为|沿用|接着|加一|这[个份张]/.test(input)
+    ) {
+      const latest = db.get(
+        "SELECT f.* FROM files f JOIN jobs j ON j.id=f.job JOIN messages m ON m.job=j.id WHERE f.space=? AND f.ts>? AND (? IS NULL OR json_extract(j.payload,'$.line')=?) AND coalesce(json_extract(m.extra,'$.noMemory'),0)=0 AND coalesce(json_extract(m.extra,'$.private'),0)=0 ORDER BY f.ts DESC,f.rowid DESC LIMIT 1",
+        space,
+        since,
+        active,
+        active,
+      );
+      const content = latest && JSON.parse(latest.meta).preview;
+      if (content) {
+        await verifiedFile(latest);
+        context.previousDocument = { name: latest.title, text: content.slice(0, 6500) };
+      }
+    }
+  }
+  if (prior && connected(db, space, db.job(prior.id).payload.root))
+    context.previousWork = {
+      title: prior.title,
+      files: db
+        .all('SELECT id,title FROM files WHERE job=?', prior.id)
+        .filter(f => !ref?.file || f.id === ref.file)
+        .map(f => f.title),
+    };
+  return { context, ref, cited, activities, prior, scope, changes };
+}
+export async function route(engine, job, signal) {
+  const db = engine.db,
+    p = job.payload,
+    thread = db.thread(job.space);
+  ensure(p.root === thread.root && p.n > thread.since, '对话或项目已更改，请重新发送。');
+  const { body: input, extra } = db.get('SELECT body,extra FROM messages WHERE n=?', p.n);
+  const noMemory = Boolean(JSON.parse(extra).noMemory);
+  const epoch = db.pref('epoch');
+  const upload = engine.uploads.get(job.id);
+  engine.uploads.delete(job.id);
+  ensure(!p.attachment || upload, '上一次会话的附件已释放，请重新选择并发送。');
+  const match = !noMemory && namedDelivery(db, thread, p, input);
+  if (match?.choices) {
+    // No paid call, file read or dispatch before the user chooses a version.
+    db.tx(() => {
+      db.change(job, 'done', '等你选择文件', { n: p.n });
+      db.say(
+        job.space,
+        'assistant',
+        '我找到了几份符合描述的交付。点开要用的版本，选择「引用这份文件」就能接着处理。',
+        job.id,
+        { choices: match.choices },
+      );
+    });
+    return;
+  }
+  const selected = match?.reference ? { ...p, reference: match.reference } : p;
+  const { context, ref, cited, activities, prior, scope, changes } = await turnContext(
+    engine,
+    thread,
+    selected,
+    input,
+  );
+  const name = !p.provider && skillName(input);
+  if (name) {
+    const bound = scope.selected.find(x => x.id === context.memoryLine);
+    const roots = scope.roots.filter((_, i) => !bound?.projects.length || bound.projects.includes(i + 1));
+    context.skill = await listSkills(engine.device, p.windowId, roots, name);
+  }
+  const memories = db.memories(job.space, context.memoryLine);
+  if (upload) context.userAttachment = upload;
+  signal.throwIfAborted();
+  ensure(
+    !engine.closed && epoch === db.pref('epoch') && db.thread(job.space).root === p.root,
+    '对话或项目已更改，请重新发送。',
+  );
+  const grant = p.provider
+    ? db.get('SELECT grant_id FROM private_requests WHERE turn=?', job.id)?.grant_id
+    : undefined;
+  if (p.provider) ensure(grant && grant === db.pref('privateChat')?.id, '私聊已断开。');
+  const plan = await engine.luna.plan(context, input, signal, engine.now());
+  signal.throwIfAborted();
+  if (engine.closed) return;
+  const settings = await engine.runtime.policy();
+  signal.throwIfAborted();
+  const current = db.thread(job.space);
+  ensure(
+    (!p.bindings || JSON.stringify(p.bindings) === JSON.stringify(projects(db, job.space))) &&
+      current.root === p.root &&
+      epoch === db.pref('epoch'),
+    '在回复期间项目或记忆已变更，请重新发送。',
+  );
+  if (p.provider) ensure(grant === db.pref('privateChat')?.id, '私聊已断开。');
+  const steps = plan.steps.map(step => prepareStep(step, engine.now()));
+  const jobs = [];
+  const sources = new Set(steps.flatMap(step => step.after || []));
+  db.tx(() => {
+    const details = { input, thread, settings, activities, cited, scope, context, prior, ref, upload, steps };
+    changes?.commit();
+    const active = cited?.payload.line || context.memoryLine;
+    if (active) db.run('INSERT OR IGNORE INTO line_messages VALUES(?,?)', p.n, active);
+    db.change(job, 'done', '已回复', {
+      n: p.n,
+      attachment: !!p.attachment,
+      ack: plan.intentOnly ? plan.reply : undefined,
+    });
+    for (const step of steps) {
+      const payload = dispatchPayload(engine, job, step, details, jobs);
+      if (context.skill?.body) {
+        payload.needsApproval = true;
+        payload.approval = ['已参考技能 @' + context.skill.name + '，请核对执行范围。', payload.approval]
+          .filter(Boolean)
+          .join('\n');
+      }
+      if (p.provider) {
+        payload.grantId = grant;
+        payload.needsApproval = true;
+        payload.approval = ['来自配对的私聊，请在本机核对后确认。', payload.approval]
+          .filter(Boolean)
+          .join('\n');
+      }
+      if (sources.has(jobs.length + 1)) payload.intermediate = true;
+      if (step.kind === 'assignment' && steps.length > 1) {
+        payload.partOf = {
+          number: jobs.length + 1,
+          steps: steps.map(s => ({ kind: s.kind, title: s.title, after: s.after })),
+        };
+      }
+      if (step.kind === 'manage') {
+        const item = activities[step.item - 1];
+        ensure(item && mutable(item, step.action), '这项工作当前无法这样更改，请在活动中核对。');
+        ensure(!cited || item.id === cited.id, '引用和操作目标不一致，未更改任何工作。');
+        payload.ref = item.id;
+        payload.refRev = item.rev;
+        payload.title = step.title = actionLabels[step.action] + '「' + item.title + '」';
+        if (step.action === 'reschedule') planTimeChange(engine, item, payload);
+        else payload.content = '仅调整这项工作。';
+        if (step.action === 'handoff') {
+          ensure(steps.length === 1 && !upload, '请单独发送要交接的要求，不带附件。');
+          const old = db.job(item.id),
+            prev = old.payload;
+          ensure(
+            old.rev === item.rev && connected(db, job.space, prev.root, prev.line),
+            '原任务已变化，请核对进度。',
+          );
+          payload.addition = text(input, 1600, '补充要求');
+          payload.line = prev.line;
+          payload.root = prev.root;
+          payload.content = [prev.prompt, prev.question, '补充要求　' + input].filter(Boolean).join('\n');
+          payload.approval = [
+            p.provider && '来自配对的私聊。',
+            '确认后结束原任务，并按原范围、已保存的草稿和本次补充继续。',
+            prev.approval,
+          ]
+            .filter(Boolean)
+            .join('\n');
+          payload.needsApproval = true;
+        }
+      } else if (step.kind === 'forget') {
+        const m = memories[step.item - 1];
+        ensure(m && context.memory[step.item - 1] === m.fact, '这条记忆已变化，请打开记忆核对。');
+        payload.title = step.title = '忘记一条记忆';
+        payload.memoryId = m.id;
+        payload.content = m.fact;
+      }
+      const state = blockedState(payload);
+      const note = state === 'blocked' ? '等待前序交付' : payload.approval || '准备处理';
+      const next = db.create(job.space, step.kind, step.title, state, payload, note);
+      jobs.push(next);
+    }
+    const remembered = p.provider ? 0 : db.remember(job.space, p.n, plan.remember, epoch, active);
+    if (!plan.intentOnly)
+      db.say(job.space, 'assistant', plan.reply, job.id, { remembered, reference: cited ? ref : undefined });
+    for (const [i, next] of jobs.entries()) {
+      const { note } = next;
+      const n = db.say(job.space, 'assistant', note, next.id, {
+        noMemory,
+        remembered: plan.intentOnly && i === 0 ? remembered : 0,
+        private: next.kind === 'forget',
+        reference: cited ? ref : undefined,
+      });
+      setLine(db, next, n);
+    }
+    const report = dependencyLinks(jobs, job);
+    if (report)
+      db.create(
+        job.space,
+        'report',
+        '汇总工作结果',
+        'blocked',
+        { ...report, n: p.n, noMemory },
+        '等待各项交付',
+      );
+  });
+  if (jobs.some(j => j.state === 'waiting')) engine.alert(job);
+  compact(engine, job.space);
+}
+function compact(engine, space) {
+  const db = engine.db;
+  if (engine.compacting.has(space) || !db.settings().memory || !engine.luna.ready) return;
+  const version = db.pref('memoryVersion');
+  const row = db.thread(space),
+    epoch = db.pref('epoch');
+  const history = db.all(
+    'SELECT n,role,body,extra FROM messages WHERE space=? AND n>? ORDER BY n LIMIT 34',
+    space,
+    Math.max(row.since, row.cursor),
+  );
+  if (history.length < 32) return;
+  const old = history.slice(0, 20);
+  const log = old
+    .filter(r => !JSON.parse(r.extra).private && !JSON.parse(r.extra).noMemory && !sensitive(r.body))
+    .map(r => ({ role: r.role, body: r.body.slice(0, 650) }));
+  const marker = old.at(-1).n;
+  const id = 'compact-' + space;
+  const c = new AbortController();
+  engine.inflight.set(id, c);
+  engine.compacting.add(space);
+  engine.run(
+    (async () => {
+      const memo = log.length
+        ? await engine.luna.compact({ previous: row.summary, log }, c.signal)
+        : row.summary;
+      if (
+        engine.closed ||
+        c.signal.aborted ||
+        db.pref('epoch') !== epoch ||
+        db.pref('memoryVersion') !== version ||
+        !db.settings().memory ||
+        sensitive(memo)
+      )
+        return;
+      db.run('UPDATE spaces SET summary=?,cursor=? WHERE id=? AND cursor=?', memo, marker, space, row.cursor);
+    })()
+      .catch(() => {})
+      .finally(() => {
+        engine.inflight.delete(id);
+        engine.compacting.delete(space);
+        engine.signal();
+      }),
+  );
+}

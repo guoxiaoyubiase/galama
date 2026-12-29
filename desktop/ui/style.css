@@ -326,6 +326,17 @@ small {
 .stamp:first-child {
   padding-top: 1px;
 }
+.row .main.projectScope {
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  flex-direction: row;
+  cursor: pointer;
+}
+.historyLater {
+  margin-bottom: 36px;
+}
 .event button {
   font-size: 12px;
   border-radius: 8px;
@@ -484,6 +495,27 @@ pre {
   padding-top: 8px;
   flex: none;
 }
+#unread {
+  position: absolute;
+  right: var(--inset);
+  bottom: calc(100% + 4px);
+  max-width: calc(50% - 42px);
+  padding: 5px 13px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--accent);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 20px;
+  z-index: 5;
+}
+#unread:hover {
+  background: var(--soft);
+}
 #jump {
   position: absolute;
   bottom: calc(100% + 4px);
@@ -546,6 +578,19 @@ pre {
 #plus svg {
   width: 23px;
   height: 23px;
+}
+#permission {
+  width: 28px;
+  height: 36px;
+  margin: 0 0 0 -6px;
+  color: var(--dim);
+}
+#permission[data-explicit] {
+  color: var(--accent);
+}
+#permission svg {
+  width: 18px;
+  height: 18px;
 }
 #send {
   background: var(--ink);
@@ -828,6 +873,10 @@ dialog.preview {
   padding: 0 15px 18px;
   min-height: 0;
   flex: 1 1 auto;
+}
+#panelBody > input + input,
+#panelBody > input + .field {
+  margin-top: 8px;
 }
 #panelBody:focus {
   outline: none;
@@ -1645,6 +1694,42 @@ body {
   color: var(--ink);
   background: var(--bubble);
 }
+.reactionPicker:not([hidden]) {
+  display: flex;
+  position: absolute;
+  z-index: 2;
+  top: 28px;
+  right: 0;
+  border-radius: 20px;
+  background: var(--bubble);
+  padding: 4px;
+  box-shadow: 0 2px 16px #0003;
+}
+.reaction {
+  font:
+    16px 'Segoe UI Emoji',
+    'Segoe UI Symbol',
+    sans-serif;
+  min-width: 28px;
+  border-radius: 16px;
+  height: 28px;
+  padding: 0 5px;
+  color: var(--ink);
+}
+.reaction:hover,
+.meta .reaction {
+  background: var(--bubble);
+}
+.reactionPicker .reaction:hover {
+  background: var(--bg);
+}
+.msg.assistant .messageTools .reactionPicker {
+  left: auto;
+  right: 0;
+}
+.msg.assistant {
+  max-width: min(83%, calc(100% - 80px));
+}
 .docked #thread .bubble {
   line-height: 1.54;
   font-size: 14.5px;
@@ -1653,7 +1738,7 @@ body {
   border-radius: 21px;
 }
 .docked #thread .msg {
-  max-width: min(86%, calc(100% - 46px));
+  max-width: min(86%, calc(100% - 82px));
 }
 .docked #thread .msg.user {
   max-width: min(82%, calc(100% - 72px));
@@ -1665,6 +1750,16 @@ body {
   width: 350px;
 }
 @media (max-width: 793px) {
+  .msg.assistant .messageTools .reactionPicker {
+    left: 0;
+    right: auto;
+    top: auto;
+    bottom: 28px;
+  }
+  .docked #thread .msg.assistant,
+  .msg.assistant {
+    max-width: 94%;
+  }
   .msg .messageTools,
   .msg.user .messageTools {
     top: auto;
