@@ -203,3 +203,4 @@ html.mini,
 .miniItem small {
   font-size: 13px;
 }
+.miniMore{width:100%;display:flex;justify-content:center;padding:8px;background:var(--card);border-top:1px solid var(--line)}

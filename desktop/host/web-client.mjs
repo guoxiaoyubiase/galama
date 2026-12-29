@@ -6,7 +6,15 @@ export function webClient(call) {
     const send = data => call('web', { id, ...data }, signal);
     const dispose = () => call('web', { id, kind: 'close' }).catch(() => {});
     if (mode === 'interactive') progress('正在隔离浏览器打开 ' + new URL(request.url).hostname);
-    const state = await send({ kind: mode, request: { url: request.url, goal: request.goal } });
+    const state = await send({
+      kind: mode,
+      request: {
+        url: request.url,
+        goal: request.goal,
+        pages: request.pages,
+        mobile: request.mobile === true,
+      },
+    });
     const frame = since => send({ kind: 'frame', since });
     if (mode === 'read') {
       let article;

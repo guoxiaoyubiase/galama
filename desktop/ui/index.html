@@ -20,8 +20,12 @@
   <div id="miniTools" hidden></div>
   <div id="miniUpdates" hidden></div>
   <div id="alert" hidden></div>
-  <div id="welcome" aria-hidden="true">想让我跟进什么？</div>
   <section id="history" aria-label="聊天记录" tabindex="0">
+    <div id="welcome">
+      想让我跟进什么？
+      <div id="starters" role="group" aria-label="填写第一条消息" hidden></div>
+      <button class="linkButton" id="firstUsage" hidden>OpenAI API 按量计费 · 数据说明</button>
+    </div>
     <div id="thread" role="log" aria-live="polite" aria-relevant="additions"></div>
   </section>
   <section id="screen" aria-label="操作实况" hidden></section>
@@ -31,6 +35,7 @@
     <div id="context"></div>
     <div id="operation" role="group" aria-label="实时操作" hidden></div>
     <div id="compose">
+      <div id="completion" aria-label="快捷命令" hidden></div>
       <div id="amend" hidden></div>
       <div id="replying" hidden></div>
       <div id="selected" hidden></div>

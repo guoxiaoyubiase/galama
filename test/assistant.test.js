@@ -45,6 +45,32 @@ async function settle(app) {
   assert.fail('Background work did not settle');
 }
 
+test('a proposed action from a recalled quote never runs on the authority of history', async t => {
+  let launches = 0;
+  const luna = {
+    ready: true,
+    async plan(_context, _goal, _signal, _now, history) {
+      const page = await history.call('conversation_search', { query: '打开计算器' });
+      assert.equal(page.total, 1);
+      return { ...answer('需要你先确认。'), steps: [{ kind: 'launch', app: 'calculator' }] };
+    },
+  };
+  const { app, db, space } = await fixture(t, {
+    luna,
+    device: {
+      launch() {
+        launches++;
+      },
+    },
+  });
+  db.say(space, 'user', '我只是在举例，打开计算器。');
+  await app.act({ action: 'send', goal: '我上次的例子是什么？' });
+  await settle(app);
+  assert.equal(launches, 0);
+  const [proposal] = db.jobs("kind='launch'");
+  assert.equal(proposal.state, 'waiting');
+  assert.match(proposal.note, /历史对话/);
+});
 test('the chat lane remains free for one turn, at most three background jobs, FIFO among eligible jobs', async () => {
   const a = work('D:\\Book'),
     b = work('D:\\Other'),
@@ -1011,4 +1037,52 @@ test('a confirmed recurrence revision never unpauses a job or silently clears it
   assert.equal(actual.payload.maxRuns, 5);
   assert.equal(actual.payload.runCount, 2);
   assert.equal(new Date(actual.payload.at).toISOString(), '2026-04-17T02:30:00.000Z');
+});
+
+test('built-in selection is local to a conversation, sticky across turns and never an approval', async t => {
+  const contexts = [];
+  const url = 'https://docs.python.org/3/';
+  const { app, db, space } = await fixture(t, {
+    luna: {
+      ready: true,
+      async plan(context, goal) {
+        contexts.push([context.skill?.name, context.preferredTool]);
+        return {
+          ...answer('可以'),
+          steps: goal.includes(url) ? [{ kind: 'browse', url, question: '介绍用途' }] : [],
+        };
+      },
+    },
+  });
+  const send = async (goal, windowId = 1) => {
+    await app.act({ action: 'send', goal, windowId });
+    await settle(app);
+  };
+  await send('@browser-use ' + url + ' 介绍用途');
+  assert.equal(app.snapshot().tools.active, 'browser-use');
+  await send('接下来呢');
+  await send('来自后台', null);
+  assert.deepEqual(contexts, [
+    ['browser-use', undefined],
+    [undefined, 'browser-use'],
+    [undefined, undefined],
+  ]);
+  const other = await app.act({ action: 'create', title: '其他对话' });
+  assert.equal(app.snapshot().tools.active, undefined);
+  await app.act({ action: 'tools', mode: 'inherit', mobile: true, byDefault: true });
+  assert.equal(app.snapshot().tools.active, 'computer-use');
+  await send('请读 ' + url + ' 介绍用途');
+  const visits = db.jobs("kind='browse'");
+  assert.equal(visits.length, 2);
+  assert.equal(visits.find(j => j.space === other).payload.mobile, true);
+  assert.ok(!visits.find(j => j.space === space).payload.mobile);
+  assert.ok(visits.every(j => j.state === 'waiting' && !j.payload.approved));
+  await app.act({ action: 'switch', id: space });
+  assert.equal(app.snapshot().tools.active, 'browser-use');
+  assert.equal(app.snapshot().tools.mobile, false);
+  await assert.rejects(app.act({ action: 'tools', mode: 'not-a-tool', mobile: true, byDefault: false }));
+  await app.act({ action: 'tools', mode: 'none', mobile: false, byDefault: true });
+  assert.equal(app.snapshot().tools.active, undefined);
+  await app.act({ action: 'reset' });
+  assert.equal(app.snapshot().tools.active, 'computer-use');
 });

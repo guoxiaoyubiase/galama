@@ -9,7 +9,9 @@ import io
 import json
 import shutil
 import subprocess
+import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
@@ -17,7 +19,7 @@ import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 
@@ -101,6 +103,23 @@ def brand(path, integrity):
         raise ct.WinError(ct.get_last_error())
 
 
+def install_launcher(source, out, integrity):
+    # Resource updates can fail with a temporary Windows file lock. Never
+    # expose a launcher pointing at the wrong archive, even on a failed build.
+    for attempt in range(3):
+        try:
+            with TemporaryDirectory(dir=out, prefix="galama-build-") as folder:
+                staged = Path(folder) / source.name
+                shutil.copyfile(source, staged)
+                brand(staged, integrity)
+                staged.rename(out / source.name)
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) not in (32, 33, 110) or attempt == 2:
+                raise
+            time.sleep(0.4 * (attempt + 1))
+
+
 def build(cache, base, out):
     if out.exists():
         raise FileExistsError(
@@ -129,9 +148,12 @@ def build(cache, base, out):
 
     # Only use a clean, unpacked ZCode Win7 build. User directories are never input.
     def skip(path, names):
+        skip_files = {n for n in names if n.lower().endswith((".log", ".db", ".tmp", ".dmp"))}
+        if Path(path) == base:
+            skip_files.add(exe.name)
         if Path(path) == base / "resources":
-            return {"app.asar"}
-        return {n for n in names if n.lower().endswith((".log", ".db", ".tmp", ".dmp"))}
+            skip_files.add("app.asar")
+        return skip_files
 
     shutil.copytree(base, out, ignore=skip)
     res = out / "resources"
@@ -175,12 +197,14 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
         extras["out/renderer/galama/art/sidebar.png"]
     )
     integrity = bridge.integrate(archive, res / "app.asar", extras)
-    brand(out / exe.name, integrity)
     for name in ("NOTICE", "LICENSE"):
         shutil.copyfile(DESK / "vendor/minimax" / name, out / ("MiniMax-" + name))
     shutil.copyfile(DESK / "vendor/croner/LICENSE", out / "Croner-LICENSE")
     shutil.copyfile(DESK / "vendor/miniskydive/LICENSE", out / "MiniSkydive-LICENSE")
     shutil.copyfile(ROOT / "LICENSE", out / "Galama-LICENSE")
+    pdf = ROOT / "node_modules/unpdf"
+    shutil.copytree(pdf / "dist/licenses", out / "Galama-PDF-Licenses")
+    shutil.copyfile(pdf / "LICENSE", out / "Galama-PDF-Licenses/LICENSE_UNPDF")
     shutil.copyfile(ROOT / "NOTICE.md", out / "Galama-NOTICE.md")
     if (DESK / "guide.txt").is_file():
         (out / "小狐娘使用指南.txt").write_text(
@@ -188,6 +212,7 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
             encoding="utf-8-sig",
             newline="\r\n",
         )
+    install_launcher(exe, out, integrity)
     (out / "Galama-build.json").write_text(
         json.dumps(
             {

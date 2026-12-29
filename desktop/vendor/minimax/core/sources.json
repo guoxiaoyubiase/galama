@@ -78,5 +78,45 @@
   "review-budget": {
     "source": "assignment/verdict/review-give-up.ts",
     "sha256": "86fe1cdd66b1a40ecc279e88050a1b0dbe533d9c0ae48dc5c554acfc54eca46b"
+  },
+  "search-query": {
+    "source": "session-system/messages/search-index/query.ts",
+    "sha256": "9b50159af030b07b0f4e9858669df93b0b2cc2403ebd7acdbc0e6766f445a366"
+  },
+  "search": {
+    "source": "session-system/messages/search-index/search.ts",
+    "sha256": "5c756addbdbaed3d619c2700cf93b115f3b79ffee1919db9b23898737609d2dc"
+  },
+  "search-read": {
+    "source": "session-system/messages/search-index/read.ts",
+    "sha256": "5004fa33b1c41175dc40aa6e2b702a3cef335df82c102a251cfb55c1219cd454"
+  },
+  "conversation": {
+    "source": "bunny/conversation-search/conversation-search.service.ts",
+    "sha256": "2fba404612496bf9c8a3151b45a5440362587989989be269bd2556e9393ac95e"
+  },
+  "space-tidy": {
+    "source": "bunny/space-tidy.service.ts",
+    "sha256": "d58fc5b60f3a7155934506f11ff0079606eee50b10f1d2e761fbd4ca05fbc53a"
+  },
+  "memory-triggers": {
+    "source": "bunny/memory/triggers.ts",
+    "sha256": "445d5cc3a89be366dbe70884027035c70c40629570cc3e60f1e9943a3607ead2"
+  },
+  "asset-read": {
+    "source": "bunny/asset-read.ts",
+    "sha256": "784ebb6df1a062bca4e30a7775a08d270f94c10664a8791f375893c7cf68483e"
+  },
+  "round-budget": {
+    "source": "bunny/round-budget.ts",
+    "sha256": "0bcf87ed17594308b813122d2732b82caba10fc28a51fe0e603e11fdf362d53f"
+  },
+  "onboarding": {
+    "source": "bunny/orchestration/onboarding.ts",
+    "sha256": "dafa1e9e59f2b94c48a8a48f5fd7d8f426c92c0e326fd4e2ccde5e4b89e3f988"
+  },
+  "feedback-report": {
+    "source": "bunny/feedback-report.ts",
+    "sha256": "6a1d804c2d36dd9f04512c52bf7eeeebd403923b1e59953a59cf22cf4e60bcb5"
   }
 }

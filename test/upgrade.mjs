@@ -60,7 +60,7 @@ for (let i = 0; i < 2; i++) {
     assert.deepEqual(await verifiedFile(app.db.get('SELECT * FROM files WHERE id=?', file)), content);
     assert.equal(app.snapshot(other).messages[0].body, '归档记录');
     assert.equal(app.db.get('PRAGMA integrity_check').integrity_check, 'ok');
-    assert.equal(app.db.get('PRAGMA user_version').user_version, 3);
+    assert.equal(app.db.get('PRAGMA user_version').user_version, 4);
   } finally {
     await app.close();
   }

@@ -1,6 +1,10 @@
 // UI tests run the delivered Windows executable with a fresh profile.
 // A real model call is possible only when --live is explicitly supplied.
 import assert from 'node:assert/strict';
+import { prepareProfile } from '../desktop/host/zcode.mjs';
+import { encode } from '../desktop/host/documents.mjs';
+import { pdf } from './fixtures/pdf.mjs';
+import { sessions } from './sessions.desktop.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
@@ -18,6 +22,8 @@ const home = join(profile, 'ZCode-Win7'),
   zprofile = join(home, 'profile');
 await mkdir(zprofile, { recursive: true });
 const flag = key => process.argv.includes('--' + key);
+assert(!(flag('history') && flag('onboarding')), 'First use and seeded history need separate profiles.');
+assert(!flag('pdf') || (flag('office') && flag('live')), 'Use --live --office --pdf for document previews.');
 const live = flag('live'),
   shortcut = flag('shortcut'),
   baseline = flag('baseline');
@@ -181,6 +187,15 @@ async function settled(where = frame) {
   assert.ok(all.length && !all.some(t => /"tasks"|"reply"|# 小狐娘|来自插件/.test(t)));
   return all.at(-1);
 }
+async function checkedSteps() {
+  await settled();
+  const receipts = frame.locator('.msg.assistant').last().locator('details.receiptList');
+  await receipts.waitFor({ timeout: 12000 });
+  assert.equal(await receipts.evaluate(node => node.open), false);
+  await receipts.locator('summary').click();
+  await receipts.locator('div').first().waitFor();
+  return (await receipts.locator('div').allInnerTexts()).join('\n');
+}
 async function chooseFolder(root) {
   await app.evaluate(({ dialog }, path) => {
     const old = dialog.showOpenDialog;
@@ -191,10 +206,56 @@ async function chooseFolder(root) {
     };
   }, root);
 }
+async function registerProject() {
+  const root = join(profile, '山茶工作区');
+  await mkdir(root);
+  const marker = join(root, '校验.md');
+  await writeFile(marker, '未动过的临时目录');
+  const sheet = frame.locator('#sheet');
+  const before = stats();
+  await send('@zcode 添加项目');
+  await button(frame, '选择项目文件夹').last().click();
+  const add = button(sheet, '添加本机项目');
+  for (const repeat of [false, true]) {
+    if (repeat) {
+      await frame.locator('#plus').click();
+      await sheet.getByText('ZCode 任务', { exact: true }).click();
+    }
+    await chooseFolder(root);
+    await add.click();
+    await frame.locator('.workCard').last().waitFor();
+    const pending = await frame.locator('.workCard').last().innerText();
+    assert.ok(pending.includes(root));
+    assert.equal(stats().projects, before.projects + Number(repeat), 'no registration before approval');
+    await button(frame, '确认执行').last().click();
+    const response = await settled();
+    console.log('Register project', response.slice(0, 125));
+    assert.match(response, repeat ? /项目已在 ZCode 左侧/ : /已添加到 ZCode 左侧/);
+    await button(frame, '查看项目任务').last().click();
+    assert.equal(
+      await sheet.getByLabel('选择 ZCode 项目').locator('option:checked').innerText(),
+      '山茶工作区',
+    );
+    await button(sheet, '关闭').click();
+    assert.equal(stats().projects, before.projects + 1);
+    assert.equal(stats().message, before.message);
+    assert.equal(await readFile(marker, 'utf8'), '未动过的临时目录');
+  }
+  await shoot('registered');
+  console.log('PASS local folder registered once with no project messages or file modifications');
+}
 async function createProject() {
   const root = join(profile, 'atlas');
   await mkdir(root);
   await writeFile(join(root, 'README.md'), '红杉组件使用 Go，交付版本 325。');
+  if (flag('extensions')) {
+    const dir = join(root, '.zcode', 'commands', 'team');
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, 'icicle.md'),
+      '---\ndescription: 冰棱核对\nargument-hint: 标签\n---\n按本命令报到时只回复「冰棱 863」以及用户指定的标签 $ARGUMENTS 。',
+    );
+  }
   if (flag('skills')) {
     const dir = join(root, '.zcode', 'skills', 'field-check');
     await mkdir(dir, { recursive: true });
@@ -214,12 +275,25 @@ async function createProject() {
   await button(page, '信任文件夹并创建').click();
   await page.getByTestId('virtual-project-row').filter({ hasText: 'ZCode 测试项目' }).waitFor();
   await nav.click();
+  await page.getByTestId('galama-desktop-main').waitFor();
   await frame.locator('#send svg').waitFor();
+  await frame.locator('#compose:not([inert]) #text').waitFor();
+  if (flag('wide')) await frame.locator('#railBody[data-page=activity]').waitFor();
   assert.equal(stats().projects, 1);
 }
 async function linkProject() {
-  await frame.locator('#plus').click();
   const sheet = frame.locator('#sheet');
+  // ZCode can finish switching workspaces while Galama mounts. Reopen the
+  // empty menu only if its original frame was detached. Never retry a write.
+  const main = await frame.locator('#compose:not([inert])').elementHandle();
+  await frame.locator('#plus').click();
+  try {
+    await sheet.waitFor({ timeout: 2500 });
+  } catch (error) {
+    if (await main.evaluate(el => el.isConnected).catch(() => false)) throw error;
+    console.log('Workspace switched before the menu opened; waiting for the new frame');
+    await frame.locator('#compose:not([inert]) #plus').click();
+  }
   await sheet.getByText('关联项目', { exact: true }).click();
   await button(sheet, '从 ZCode 选择').click();
   const project = sheet.getByText('ZCode 测试项目', { exact: true });
@@ -457,6 +531,41 @@ async function coordination() {
   assert.equal(await frame.locator('#thread .workCard').count(), 0);
   console.log('PASS workline detail, progress, project restrictions and unpinning');
 }
+async function storage() {
+  const sheet = frame.locator('#sheet');
+  const open = async () => {
+    await frame.getByRole('tab', { name: '自定义', exact: true }).click();
+    await frame.locator('#railBody').getByText('备份与恢复', { exact: true }).click();
+    await button(sheet, '立即备份').waitFor();
+  };
+  await frame.locator('#text').fill('/new-bunny');
+  await frame.locator('#text').press('Enter');
+  const message = frame.locator('#thread').getByText(/新一段对话已开始/);
+  await message.last().waitFor();
+  const total = await message.count();
+  await open();
+  await button(sheet, '立即备份').click();
+  await sheet.getByText(/手动备份 · /).waitFor();
+  await shoot('backup');
+  await button(sheet, '重置小狐娘').click();
+  await button(sheet, '备份并重置').click();
+  await sheet.waitFor({ state: 'hidden' });
+  await message.first().waitFor({ state: 'detached' });
+  await open();
+  await sheet.getByText(/重置前 · /).waitFor();
+  await button(sheet, '恢复').first().click();
+  await button(sheet, '备份并恢复').click();
+  await sheet.waitFor({ state: 'hidden' });
+  await message.last().waitFor();
+  assert.equal(await message.count(), total);
+  await open();
+  await sheet.getByText(/恢复前 · /).waitFor();
+  await button(sheet, '删除备份').last().click();
+  await button(sheet, '删除备份').click();
+  await sheet.getByText(/手动备份 · /).waitFor({ state: 'detached' });
+  await button(sheet, '关闭').click();
+  console.log('PASS local backup, clean reset, recovery and single snapshot deletion');
+}
 async function quick() {
   await send('你好，请记住我的称呼是星河。');
   console.log('Live hello', await settled());
@@ -611,7 +720,17 @@ async function layout() {
   await frame.locator('#rail').waitFor();
   await check(frame);
 }
+
+async function retainNewAttachments() {
+  assert(live);
+  await frame.getByRole('tab', { name: '自定义' }).click();
+  await frame.locator('#railBody').getByText('记忆', { exact: true }).click();
+  await frame.locator('#sheet').getByText('在本机保留附件', { exact: true }).click();
+  await sleep(310);
+  await button(frame.locator('#sheet'), '关闭').click();
+}
 async function vision() {
+  if (flag('assets')) await retainNewAttachments();
   const b64 = (await readFile('desktop/art/study.png')).toString('base64');
   await frame.locator('body').evaluate((el, input) => {
     const raw = Uint8Array.from(atob(input), c => c.charCodeAt(0));
@@ -652,7 +771,189 @@ async function vision() {
       0,
     );
   db.close();
-  console.log('PASS image drag, restored thumbnail after navigation, removal, no image bytes retained in DB');
+  console.log(
+    'PASS image drag, restored thumbnail after navigation, removal, no image bytes in messages or job payloads',
+  );
+}
+
+// Entirely generated in memory. No local file, clipboard, image or project.
+const sheets = ['组别,人数,复检\n灰雀,263,7131', '组别,人数,复检\n云雀,164,5902'];
+async function office() {
+  const files = [
+    ['记录.docx', 'word', '清点记录\n甲组人数为 157，蓝色标签。'],
+    ['清点.xlsx', 'sheet', '分组\t人数\n乙组\t382'],
+  ];
+  const body = frame.locator('body');
+  const docs = files.map(([name, type, value]) => [name, Array.from(encode(type, value))]);
+  const withPDF = flag('pdf');
+  if (withPDF) {
+    files.push(['附录.pdf']);
+    docs.push(['附录.pdf', Array.from(pdf('Section C', 'Team C: 84 people'))]);
+  }
+  await body.evaluate((el, data) => {
+    const dt = new DataTransfer();
+    for (const [name, bytes] of data) dt.items.add(new File([new Uint8Array(bytes)], name));
+    el.ownerDocument.dispatchEvent(
+      new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }),
+    );
+  }, docs);
+  const chips = frame.locator('#selected .extractedFile .chip');
+  const panel = frame.locator('#sheet');
+  for (const [i, expected] of [
+    [1, /乙组\s+382/],
+    [0, /甲组人数为 157/],
+    ...(withPDF ? [[2, /第 1 页\s+Section C\s+第 2 页\s+Team C: 84 people/]] : []),
+  ]) {
+    await chips.nth(i).click();
+    assert.equal(await frame.locator('#panelTitle').innerText(), files[i][0]);
+    assert.match(await panel.locator('pre').textContent(), expected);
+    if (i === 1) await shoot('office-text');
+    if (i === 2) await shoot('pdf-text');
+    await button(panel, '关闭').click();
+  }
+  assert.equal(await frame.locator('.msg.user').count(), 0);
+  await send(
+    withPDF
+      ? '只按刚添加的三份附件计算甲、乙和 Team C 三组的人数总和。只回复一个合计数字。不要新建文件。'
+      : '只按这两份刚添加的文件计算甲乙两组的人数总和。只回复一个合计数字。不要新建文件。',
+  );
+  const first = await settled();
+  assert.match(first, withPDF ? /623/ : /539/);
+  assert.equal(await chips.count(), 0);
+  assert.equal(await frame.locator('button.fileName').count(), files.length);
+  await shoot('office-reply');
+  console.log(
+    'PASS generated attachments locally previewed and only extracted text used by model',
+    files.length,
+    first.slice(0, 12),
+  );
+}
+async function multi() {
+  await retainNewAttachments();
+  const chips = frame.locator('#selected button');
+  await frame.locator('body').evaluate(
+    (el, rows) => {
+      const dt = new DataTransfer();
+      for (const row of rows) dt.items.add(new File([row], '样本.csv', { type: 'text/csv' }));
+      el.ownerDocument.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }),
+      );
+    },
+    [sheets[0], '组别,人数,复检\n排除项,6539,9183', sheets[1]],
+  );
+  await chips.nth(2).waitFor();
+  await chips.nth(1).click();
+  await chips.nth(2).waitFor({ state: 'hidden' });
+  await shoot('multi');
+  await page.getByTestId('plugin-store-sidebar-open').click();
+  await nav.click();
+  await chips.nth(1).waitFor();
+  await send('只按刚拖入的两份同名 CSV 计算人数的和。只回复合计数字，不要列分项，也不要新建文件。');
+  if (flag('recover-draft')) {
+    const buttonRestore = button(frame, '恢复到输入框').first();
+    await buttonRestore.waitFor();
+    const edit = frame.locator('#text');
+    await edit.fill('手动保留的草稿');
+    await buttonRestore.click();
+    assert.equal(await edit.inputValue(), '手动保留的草稿');
+    assert.equal(await chips.count(), 0);
+    await edit.fill('');
+    await shoot('recover-before');
+    return;
+  }
+  const first = await settled();
+  assert.match(first, /427/);
+  assert.doesNotMatch(first, /7131|5902|6539/);
+  assert.equal(await chips.count(), 0);
+  assert.equal(await frame.locator('button.fileName').count(), 2);
+  console.log(
+    'PASS multiple same-name CSV, remove middle item, preserve selection across navigation, correct sum',
+  );
+}
+async function reopenMulti() {
+  await close();
+  await boot();
+  const sheet = frame.locator('#sheet'),
+    buttons = frame.locator('button.fileName');
+  if (flag('recover-draft')) {
+    const recover = button(frame, '恢复到输入框').first();
+    const edit = frame.locator('#text');
+    await recover.click();
+    await frame.locator('#selected button').nth(1).waitFor();
+    assert.equal(await frame.locator('.msg.user').count(), 1);
+    assert.match(await edit.inputValue(), /人数的和/);
+    assert.equal(await frame.locator('#selected button').count(), 2);
+    await shoot('recover-ready');
+    await edit.press('Enter');
+    await frame.locator('.msg.user').nth(1).waitFor();
+    await frame.locator('.msg.assistant').filter({ hasText: /427/ }).last().waitFor({ timeout: 90000 });
+    assert.equal(await buttons.count(), 4);
+    await buttons.nth(0).click();
+    await button(sheet, '移除这份附件').click();
+    await button(sheet, '移除').click();
+    await buttons.nth(3).waitFor({ state: 'hidden' });
+    await recover.click();
+    await frame
+      .getByText(/还原范围已更改|完整附件|已释放/)
+      .first()
+      .waitFor();
+    assert.equal(await edit.inputValue(), '');
+    assert.equal(await frame.locator('#selected button').count(), 0);
+    assert.equal(await frame.locator('.msg.user').count(), 2);
+    console.log(
+      'PASS failed turn with two same-name files, protected existing draft, restart, explicit restore, fresh user send, deletion blocks partial reuse',
+    );
+    return;
+  }
+  for (const i of [1, 0]) {
+    await buttons.nth(i).click();
+    assert.equal((await sheet.locator('pre.readout').innerText()).trim(), sheets[i]);
+    await button(sheet, '关闭').click();
+  }
+  const n = await frame.locator('.msg.assistant').count();
+  await send(
+    '请重新读取之前上传的两份同名附件「样本.csv」原件。按原始添加顺序只列出两个「复检」列的值，不要推测。',
+  );
+  await frame.locator('.msg.assistant .bubble').nth(n).waitFor({ timeout: 90000 });
+  const read = await settled();
+  assert.match(read, /7131[\s\S]*5902/);
+  assert.doesNotMatch(read, /9183/);
+  await shoot('multi-recall');
+  await buttons.nth(1).click();
+  await button(sheet, '移除这份附件').click();
+  await button(sheet, '移除').click();
+  await buttons.nth(1).waitFor({ state: 'hidden' });
+  await buttons.first().click();
+  assert.equal((await sheet.locator('pre.readout').innerText()).trim(), sheets[0]);
+  await button(sheet, '再次添加到消息').click();
+  await frame.locator('#selected button').click();
+  await frame.locator('#selected button').waitFor({ state: 'hidden' });
+  console.log(
+    'PASS both originals reopened, answer from retained columns only, independent removal and reuse',
+  );
+}
+async function reopenAsset() {
+  await close();
+  await boot();
+  const sheet = frame.locator('#sheet');
+  const file = frame.locator('button.fileName').first();
+  await file.click();
+  await sheet.locator('.photoFull').waitFor();
+  await shoot('saved-attachment');
+  await sheet.getByText('再次添加到消息').click();
+  await frame.locator('.thumbnail').waitFor();
+  await frame.locator('#selected button').click();
+  await file.click();
+  await button(sheet, '移除这份附件').click();
+  await button(sheet, '移除').click();
+  await file.waitFor({ state: 'hidden' });
+  const d = new DatabaseSync(join(profile, 'Galama/data/galama.db'), { readOnly: true });
+  try {
+    assert.equal(d.prepare('select count(*) as n from assets').get().n, 0);
+  } finally {
+    d.close();
+  }
+  console.log('PASS retained original after restart, reuse and removal');
 }
 async function appearance() {
   const theme = frame.locator('#rail select').first();
@@ -814,6 +1115,8 @@ async function playing(name, exercise = false) {
     frames: Number(v.closest('section').dataset.frames),
   }));
   assert.ok(status.playing && status.width > 320 && status.height > 120);
+  if (flag('mobile'))
+    assert.ok(Math.abs(status.width / status.height - 390 / 844) < 0.01, JSON.stringify(status));
   assert.equal(status.tracks, 1);
   assert.equal(status.audio, 0);
   assert.ok(status.frames > 0);
@@ -865,6 +1168,15 @@ async function playing(name, exercise = false) {
     assert.ok(await pointer.isHidden());
     assert.ok(
       await box.evaluate(n => !n.querySelector('video').srcObject && !n.querySelector('canvas').width),
+    );
+    assert.ok(
+      await box.evaluate(screen => {
+        const head = screen.querySelector('.videoHead').getBoundingClientRect();
+        return ['unread', 'jump'].every(
+          id => document.getElementById(id).getBoundingClientRect().bottom <= head.top,
+        );
+      }),
+      'unread and jump must stay above the video controls',
     );
     await button(box, '展开画面').click();
     await media.waitFor({ timeout: 10000 });
@@ -971,7 +1283,7 @@ async function duplexWindow() {
     await send(
       '改为勾选「区分大小写」，取消勾选「自动换行」，选中「向下」，在内容框填写「核对新目标」，最后依次点击「预览」和「下一页」。',
     );
-    const summary = await settled();
+    const summary = await checkedSteps();
     await videoCleared();
     await shoot('control-delivered');
     assert.match(
@@ -1012,7 +1324,7 @@ async function duplexWeb() {
   await send(goal);
   const card = frame.locator('.workCard').last();
   await card.waitFor({ timeout: 60000 });
-  assert.match(await card.innerText(), /隔离浏览器/);
+  assert.match(await card.innerText(), /隔离标签[\s\S]*不使用你的账号[\s\S]*画面不传给模型/);
   await shoot('web-approve');
   await button(card, '确认执行').click();
   await liveBar.waitFor({ timeout: 12000 });
@@ -1057,7 +1369,7 @@ async function duplexWeb() {
   assert.deepEqual(await playing('web-result-live'), size);
   await liveBar.getByText('网页操作 · 已核实 2 步', { exact: true }).waitFor({ timeout: 55000 });
   assert.deepEqual(await playing('web-find'), size);
-  const output = await settled();
+  const output = await checkedSteps();
   await videoCleared();
   await shoot('web-delivered');
   assert.match(output, /已填入并回读「Django」[\s\S]*已在本页找到并定位「Results」/);
@@ -1093,14 +1405,32 @@ async function interactWeb() {
   );
   const card = frame.locator('.workCard');
   await card.waitFor({ timeout: 60000 });
-  assert.match(await card.innerText(), /隔离浏览器/);
+  assert.match(await card.innerText(), /隔离标签[\s\S]*不使用你的账号[\s\S]*画面不传给模型/);
   await card.getByText('确认执行', { exact: true }).click();
   await sleep(700);
-  const result = await settled();
+  const result = await checkedSteps();
   await shoot('interact');
   assert.match(result, /已定位并回读「floor\(x\)」/i);
   assert.match(await frame.locator('.quotation').last().innerText(), /floor of x|largest integer/i);
   console.log('PASS @browser-use in packaged app with two navigations and a verified quote');
+}
+async function mobileSetup() {
+  const sheet = frame.locator('#sheet');
+  await frame.locator('#tab-settings').click();
+  await frame.locator('#railBody').getByText('操作工具', { exact: true }).click();
+  await sheet.getByLabel('优先工具', { exact: true }).selectOption('browser-use');
+  await sheet.getByLabel('隔离网页预览', { exact: true }).selectOption('mobile');
+  await shoot('mobile-settings');
+  await button(sheet, '保存').click();
+  const chip = frame.locator('#context').getByText('网页 · 手机预览', { exact: true });
+  await chip.waitFor();
+  await page.getByTestId('plugin-store-sidebar-open').click();
+  await nav.click();
+  await chip.click();
+  assert.equal(await sheet.getByLabel('优先工具', { exact: true }).inputValue(), 'browser-use');
+  assert.equal(await sheet.getByLabel('隔离网页预览', { exact: true }).inputValue(), 'mobile');
+  await button(sheet, '取消').click();
+  console.log('PASS browser preference and mobile viewport retained in current conversation');
 }
 async function readWeb() {
   await send(
@@ -1109,6 +1439,7 @@ async function readWeb() {
   await frame.locator('.workCard').waitFor({ timeout: 60000 });
   await shoot('confirm');
   assert.match(await frame.locator('.workCard').innerText(), /同站公开网页/);
+  if (flag('mobile')) assert.match(await frame.locator('.workCard').innerText(), /390 × 844/);
   await frame.locator('.workCard').getByText('确认执行', { exact: true }).click();
   await frame.locator('.workCard').getByText('确认执行', { exact: true }).waitFor({ state: 'hidden' });
   await playing('browsing');
@@ -1205,8 +1536,35 @@ async function checkHistory() {
   }
 }
 try {
+  if (flag('sessions') || flag('mcp') || flag('embedded')) {
+    assert(flag('catalog'));
+    if (!flag('connect-model'))
+      await prepareProfile(home, join(runtime, 'resources'), env.OPENAI_API_KEY, 'gpt-6-luna', 'low');
+    if (flag('mcp')) {
+      assert(live && flag('extensions') && !flag('sessions'));
+      const path = join(home, '.zcode', 'cli');
+      await mkdir(path, { recursive: true });
+      const entry = {
+        type: 'stdio',
+        command: process.execPath,
+        args: [resolve('test/fixtures/local-mcp.mjs')],
+        enabled: true,
+        alwaysLoad: true,
+      };
+      await writeFile(
+        join(path, 'config.json'),
+        JSON.stringify({ mcp: { servers: { 'galama-lab': entry } } }),
+        { flag: 'wx' },
+      );
+    }
+  }
   if (flag('history')) await seedHistory();
+  if (flag('recover-draft')) {
+    assert(live && flag('multi'));
+    delete env.OPENAI_API_KEY;
+  }
   await boot();
+  if (flag('recover-draft')) env.OPENAI_API_KEY = process.env.OPENAI_API_KEY;
   if (!baseline) {
     const originalPid = await runtimePid();
     await frame.locator('#text').fill('主页面还没有发送的文字');
@@ -1231,8 +1589,71 @@ try {
     await resize(1260, 816);
     await frame.locator('#rail').waitFor();
     await frame.locator('#railBody[data-page=activity]').waitFor();
+    if (flag('onboarding')) {
+      const drafts = frame.locator('#starters');
+      const edit = frame.locator('#text');
+      for (const [label, contains] of [
+        ['查看左侧任务', '@zcode'],
+        ['安排跟进', '提醒我'],
+        ['整理简报', 'Word'],
+      ]) {
+        await button(drafts, label).click();
+        await drafts.waitFor({ state: 'hidden' });
+        assert.ok((await edit.inputValue()).includes(contains));
+        assert.equal(await frame.locator('.msg').count(), 0);
+        assert.ok(await edit.evaluate(el => document.activeElement === el));
+        await edit.fill('');
+      }
+      await drafts.waitFor();
+      const pricing = frame.locator('#firstUsage');
+      assert.ok(await pricing.isHidden());
+      if (flag('live')) {
+        await edit.fill('只检查草稿');
+        await pricing.click();
+        assert.match(await frame.locator('#sheet').innerText(), /OpenAI API 按用量计费/);
+        await button(frame.locator('#sheet'), '关闭').click();
+        assert.equal(await edit.inputValue(), '只检查草稿');
+        await edit.fill('');
+      } else {
+        await button(frame.locator('#alert'), '查看设置').click();
+        assert.match(await frame.locator('#sheet').innerText(), /OPENAI_API_KEY/);
+        await button(frame.locator('#sheet'), '关闭').click();
+      }
+      await shoot('welcome');
+      console.log('PASS starter drafts focus the composer without sending');
+    }
     await frame.getByRole('tab', { name: '自定义' }).click();
     await frame.locator('#rail .poses').waitFor();
+    assert.doesNotMatch(
+      await frame.locator('#railBody').innerText(),
+      /OPENAI_API_KEY|已读取当前用户|完全退出 ZCode|OpenAI API|预览本机诊断摘要|本机备份和重置|小狐娘 \d+\.\d+\./,
+    );
+    if (flag('feedback')) {
+      const choices = frame.locator('#railBody [role=switch] small');
+      for (const hint of await choices.all()) {
+        assert(
+          await hint.evaluate(el => el.scrollWidth <= el.clientWidth + 1),
+          'A setting caption is truncated: ' + (await hint.innerText()),
+        );
+      }
+      await frame.locator('#rail').getByText('问题反馈', { exact: true }).click();
+      const diag = frame.locator('#sheet .diagnostics');
+      await diag.waitFor();
+      assert.equal(await frame.locator('#panelTitle').innerText(), '问题反馈');
+      assert.match(await diag.innerText(), /小狐娘 \d+\.\d+\.\d+[\s\S]*近 7 天/);
+      assert.doesNotMatch(await diag.innerText(), /回到同一份草稿|继续编辑|:\\/);
+      assert.equal(await frame.locator('#welcome').isVisible(), false);
+      await shoot('feedback');
+      await button(frame.locator('#sheet'), '关闭').click();
+    }
+    if (flag('feedback')) {
+      await frame.locator('#railBody').evaluate(el => (el.scrollTop = el.scrollHeight));
+      await frame
+        .locator('#railBody')
+        .evaluate(
+          el => new Promise(resolve => el.ownerDocument.defaultView.requestAnimationFrame(() => resolve())),
+        );
+    }
     await shoot('customize');
     if (flag('portrait')) await appearance();
     await frame.getByRole('tab', { name: '文件' }).click();
@@ -1294,10 +1715,161 @@ try {
       console.log('PASS packaged UIA compiler and countdown, cancelled before reading a target');
     }
     if (flag('catalog')) await createProject();
+    if (flag('register')) await registerProject();
     const before = stats();
     if (flag('reopen') && !(live && flag('chief'))) await reopenShortcut();
-    if (flag('catalog') && !flag('chief')) await linkProject();
+    if (flag('sessions'))
+      await sessions({
+        page,
+        frame,
+        button,
+        shoot,
+        stats,
+        nav,
+        live,
+        home,
+        send,
+        extended: flag('session-flow'),
+        connectModel: flag('connect-model'),
+      });
+    if (flag('catalog') && !flag('chief') && !flag('sessions') && !flag('embedded')) await linkProject();
     if (flag('chief')) await coordination();
+    if (flag('extensions')) {
+      const area = frame.locator('#text'),
+        sheet = frame.locator('#sheet');
+      if (!flag('embedded')) {
+        await area.fill('/te');
+        await frame.locator('#completion').getByText('/team/icicle', { exact: true }).waitFor();
+        await shoot('slash');
+        await area.press('ArrowDown');
+        await area.press('Enter');
+        assert.equal(await area.inputValue(), '/team/icicle ');
+        if (live) {
+          await send('/team/icicle 风铃');
+          const result = await settled();
+          assert.match(result, /冰棱\s*863/);
+          assert.match(result, /风铃/);
+        }
+        await area.fill('');
+      }
+      await frame.locator('#plus').click();
+      await sheet.getByText('命令与扩展', { exact: true }).click();
+      await sheet.getByText('ZCode 测试项目', { exact: true }).click();
+      await sheet.getByText('MCP 工具', { exact: true }).waitFor({ timeout: 25000 });
+      await shoot('extensions');
+      console.log('ZCode extensions', (await sheet.innerText()).slice(0, 440));
+      assert.doesNotMatch(await sheet.innerText(), /暂时无法/);
+      if (flag('toggle')) {
+        assert(flag('catalog') && !flag('embedded'));
+        const disable = button(sheet, '停用 browser-use');
+        const enable = button(sheet, '启用 browser-use');
+        await disable.click({ timeout: 8000 });
+        await button(sheet, '取消').click();
+        await disable.click();
+        await button(sheet, '确认停用').click();
+        await enable.waitFor();
+        await shoot('plugin-disabled');
+        assert.equal(await sheet.getByText('ZCode 内置浏览器', { exact: true }).count(), 0);
+        await enable.click();
+        await button(sheet, '确认启用').click();
+        await disable.waitFor();
+        await sheet.getByText('ZCode 内置浏览器', { exact: true }).waitFor();
+        console.log(
+          'PASS cancel, disable and re-enable installed browser plugin inside the temporary test project',
+        );
+      }
+      await button(sheet, '浏览插件市场').click();
+      await sheet.getByLabel('搜索插件').waitFor({ timeout: 25000 });
+      await shoot('market');
+      console.log('ZCode marketplace', (await sheet.innerText()).slice(0, 164));
+      if (flag('market') || flag('embedded')) {
+        await sheet.getByText('在 ZCode 管理插件', { exact: true }).click();
+        await page.getByTestId('galama-desktop-main').waitFor({ state: 'hidden' });
+        await sleep(850);
+        await shoot('market-native');
+        await nav.click();
+        await frame.locator('#text').waitFor();
+        console.log('PASS switch to native plugin store and back');
+      } else await button(sheet, '关闭').click();
+      console.log('PASS ZCode plugin inventory, status-only MCP and marketplace');
+      if (flag('embedded'))
+        await (await import('./embedded.desktop.mjs')).embedded({ page, frame, button, shoot, nav });
+      if (flag('mcp')) {
+        await frame.locator('#plus').click();
+        await sheet.getByText('命令与扩展', { exact: true }).click();
+        await sheet.getByText('ZCode 测试项目', { exact: true }).click();
+        await sheet.getByText('galama-lab', { exact: true }).click();
+        await sheet.getByLabel('原生任务模型').selectOption({ value: 'galama-openai/gpt-6-luna' });
+        await sheet
+          .getByLabel('要发给 ZCode 的内容')
+          .fill('请读取工具 read_sample_marker 提供的标签和数字。只读一次，原样回复。不要访问项目文件。');
+        await button(sheet, '核对派单').click();
+        await shoot('mcp-first');
+        const grant = button(frame, '确认执行').first();
+        await grant.click();
+        await grant.waitFor({ state: 'hidden' });
+        const card = frame.locator('#thread .taskPrompt').last();
+        await card.waitFor({ timeout: 75000 });
+        await frame.locator('#text').fill('MCP 测试草稿');
+        await shoot('mcp-needs-approval');
+        await page.bringToFront();
+        await card.getByRole('button', { name: /更多选项|查看请求/ }).click();
+        const tool = 'mcp__galama-lab__read_sample_marker';
+        const panel = page.locator('[data-galama-review]');
+        await panel.getByText(tool, { exact: true }).waitFor({ timeout: 12000 });
+        // Only the test profile's read-only sample marker, with no arguments.
+        const db = new DatabaseSync(join(home, '.zcode', 'cli', 'db', 'db.sqlite'), { readOnly: true });
+        try {
+          const part = JSON.parse(
+            db
+              .prepare(
+                "SELECT data FROM part WHERE json_extract(data,'$.type')='tool' ORDER BY rowid DESC LIMIT 1",
+              )
+              .get().data,
+          );
+          assert.equal(part.tool, tool);
+          assert.ok(['pending', 'running'].includes(part.state.status));
+          assert.deepEqual(part.state.input, {});
+        } finally {
+          db.close();
+        }
+        await shoot('mcp-allow-once');
+        await panel.getByText('仅允许这一次', { exact: true }).click();
+        if (
+          (await panel.isVisible()) &&
+          (await button(panel, '确认').isVisible()) &&
+          (await panel.getByText(tool, { exact: true }).isVisible())
+        ) {
+          const confirm = await button(panel, '确认').elementHandle({ timeout: 1200 });
+          if (confirm && (await panel.getByText(tool, { exact: true }).isVisible()))
+            await confirm.click({ timeout: 1600 }).catch(async err => {
+              if (await panel.isVisible()) throw err;
+            });
+        }
+        await panel.waitFor({ state: 'hidden', timeout: 13000 });
+        assert.equal(await frame.locator('#text').inputValue(), 'MCP 测试草稿');
+        const done = frame
+          .locator('.msg.assistant')
+          .filter({ hasText: '已核对工具调用 · ' + tool })
+          .last();
+        await done.waitFor({ timeout: 72000 });
+        const match = (await done.innerText()).match(/檀木\s*\d{6}/)?.[0];
+        assert.ok(match);
+        const disk = new DatabaseSync(join(home, '.zcode', 'cli', 'db', 'db.sqlite'), { readOnly: true });
+        try {
+          const actual = disk
+            .prepare(
+              "SELECT json_extract(data,'$.state.output') AS seen FROM part WHERE json_extract(data,'$.tool')=? AND json_extract(data,'$.state.status')='completed' ORDER BY rowid DESC LIMIT 1",
+            )
+            .get(tool);
+          assert.ok(actual?.seen?.includes(match), 'must match actual MCP response');
+        } finally {
+          disk.close();
+        }
+        console.log('PASS one native approval, successful tool call and matching marker', match);
+        await shoot('mcp-approved');
+      }
+    }
     if (flag('skills')) {
       await frame.locator('#text').fill('@');
       const choice = frame.locator('#sheet').getByText('@field-check', { exact: true });
@@ -1316,10 +1888,22 @@ try {
       await frame.locator('#context').getByText('atlas', { exact: true }).waitFor();
       console.log('PASS @ picker, reset keeps project bindings');
     }
+    if (flag('mobile')) await mobileSetup();
     if (flag('pet')) await pet();
     if (flag('image')) await vision();
-    if (live && !flag('skills') && !flag('image') && !flag('pet') && !flag('chief')) {
-      if (flag('work')) await revision();
+    if (
+      live &&
+      !flag('skills') &&
+      !flag('image') &&
+      !flag('pet') &&
+      !flag('chief') &&
+      !flag('sessions') &&
+      !flag('embedded') &&
+      !flag('mcp')
+    ) {
+      if (flag('office')) await office();
+      else if (flag('multi')) await multi();
+      else if (flag('work')) await revision();
       else if (flag('browse')) await readWeb();
       else if (flag('direct-window')) await duplexWindow();
       else if (flag('duplex')) await duplexWeb();
@@ -1332,6 +1916,7 @@ try {
         assert.match(result, /新窗口|已在前台/);
       } else await quick();
     }
+    if (flag('storage')) await storage();
     assert.equal(await runtimePid(), originalPid);
     if (flag('recovery')) await recovery();
     if (flag('policy') && live) {
@@ -1345,10 +1930,39 @@ try {
     }
     const after = stats();
     console.log('ZCode Desktop tables', before, after);
-    assert.deepEqual(after, before);
+    if (live && (flag('mcp') || flag('embedded') || flag('native-question'))) {
+      assert.equal(after.projects, before.projects);
+      assert.ok(after.message > before.message);
+      // Opening a task also creates an empty UI draft in the project. Count
+      // the Galama receipt and the actual admitted input, not local drafts.
+      const originalInput = Number(flag('native-question') && flag('question-follow'));
+      assert.equal(after.session_input, before.session_input + 1 + originalInput);
+      assert.equal(after.session, before.session + 1);
+      const index = new DatabaseSync(join(home, '.zcode', 'v2', 'tasks-index.sqlite'), { readOnly: true });
+      try {
+        assert.equal(
+          index
+            .prepare(
+              "SELECT COUNT(*) AS count FROM session_creation_commands WHERE client_id='local:client:galama'",
+            )
+            .get().count,
+          1,
+        );
+      } finally {
+        index.close();
+      }
+    } else if (live && flag('sessions')) {
+      // ZCode also keeps a separate empty draft for each project.
+      assert.equal(after.session, before.session + 2);
+      assert.ok(after.tasks >= before.tasks + 1);
+      assert.equal(after.projects, before.projects);
+      assert.ok(after.message >= before.message + 4);
+    } else assert.deepEqual(after, before);
     assert.deepEqual(await windows(), original);
     if (errors.length) console.log('Renderer diagnostics', errors.slice(0, 4));
     assert.equal(await page.locator('[data-side-pane-tab-id^="extension-view:galama"]').count(), 0);
+    if (flag('assets')) await reopenAsset();
+    if (flag('multi')) await reopenMulti();
   }
 } catch (e) {
   console.log('FAIL', e.message.slice(0, 1300), errors.slice(0, 7));

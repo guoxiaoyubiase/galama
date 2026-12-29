@@ -1,0 +1,54 @@
+name: 小狐娘问题反馈
+description: 报告一件能复现的问题，或说明某一步没有达到预期
+body:
+  - type: markdown
+    attributes:
+      value: |
+        这是公开的 GitHub Issue。请使用虚构示例，删去账号、密钥、验证码、路径、项目名和私人对话。
+        如需报告安全问题，请避免在公开页面附上敏感细节。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 出问题的位置
+      options:
+        - 启动或升级
+        - 主对话、记忆和事项
+        - 左侧项目和 ZCode 任务
+        - 定时任务与跟进
+        - 文件和交付
+        - 电脑操控
+        - 网页操作
+        - 插件和 MCP
+        - 外观和迷你界面
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 操作步骤
+      description: 从哪里进入？做了什么？每次都会发生吗？
+      placeholder: |
+        1. 打开小狐娘
+        2. …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 如有报错，请只粘贴去掉私人信息后的错误提示。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 可填写 Windows 和小狐娘版本。也可以从「自定义 → 问题反馈」复制本机摘要，检查后自行粘贴。请勿上传数据库、配置或原始日志。
+      render: text

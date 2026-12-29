@@ -1,3 +1,7 @@
+.sessionPicker {width:100%;max-width:100%;padding:9px 12px}
+.taskMessage {overflow-wrap:anywhere;padding:8px 12px;border-bottom:1px solid var(--line)}
+.taskMessage p {white-space:pre-wrap;user-select:text}
+.sessionResults .nativeTask {width:100%}
 :root {
   color-scheme: light;
   --bg: #fff;
@@ -5,9 +9,10 @@
   --soft: #f3f3f5;
   --pill: #ffffffee;
   --bubble: #f1f2f5;
-  --accent: #5477a1;
-  --dim: #74757f;
-  --hint: #898b94;
+  --accent: #476991;
+  --sent:#5477a1;
+  --dim: #666771;
+  --hint: #686a74;
   --faint: #efeff2;
   --line: #e6e6eb;
   --negative: #c13948;
@@ -35,7 +40,8 @@
   --soft: #2a2a2a;
   --pill: #242424ed;
   --bubble: #242424;
-  --accent: #6d8db4;
+  --accent: #92b4df;
+  --sent: #50739a;
   --dim: #a7a7a7;
   --hint: #969696;
   --faint: #2c2c2c;
@@ -172,6 +178,7 @@ small {
   pointer-events: auto;
 }
 #shell {
+  --video-head: 36px;
   display: flex;
   position: relative;
   height: 100%;
@@ -377,7 +384,7 @@ small {
 }
 .user .bubble {
   color: white;
-  background: var(--accent);
+  background: var(--sent);
   box-shadow: 0 1px 2px #244ba20d;
 }
 .bubble pre {
@@ -401,6 +408,7 @@ pre {
   border-radius: 4px;
 }
 .bubble .fileName {
+  max-width: 100%;
   display: flex;
   align-items: center;
   font-size: 12px;
@@ -544,7 +552,37 @@ pre {
 }
 #selected {
   padding: 6px 12px 0;
+  flex-wrap: wrap;
+  max-height: min(130px, 22vh);
+  overflow-y: auto;
 }
+#selected .chip {
+  max-width: min(100%, 300px);
+}
+#selected .extractedFile {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(100%, 300px);
+  border-radius: 18px;
+  background: var(--soft);
+}
+#selected .extractedFile .chip {
+  background: transparent;
+}
+#selected .extractedFile .chip:hover {
+  color: var(--ink);
+}
+#selected .extractedFile .icon {
+  flex: 0 0 26px;
+  height: 26px;
+}
+#selected .chip span, .bubble .fileName span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 #screen {
   display: flex;
   flex-direction: column;
@@ -553,7 +591,10 @@ pre {
   max-height: 67%;
 }
 #screen:has(.stage[hidden]) {
-  flex: 0 0 36px;
+  flex: 0 0 var(--video-head);
+}
+#shell:has(#screen:not([hidden]) .stage[hidden]) :is(#jump, #unread) {
+  bottom: calc(100% + 4px + var(--video-head));
 }
 #shell:has(#screen:not([hidden]) .stage:not([hidden])) #history {
   flex: 1 1 0;
@@ -561,7 +602,7 @@ pre {
 .videoHead {
   display: flex;
   align-items: center;
-  min-height: 36px;
+  min-height: var(--video-head);
   gap: 6px;
   padding-inline: 4px 0;
   font-size: 13px;
@@ -747,7 +788,7 @@ pre {
   line-height: 1.55;
 }
 #amend .icon:last-child {
-  background: var(--accent);
+  background: var(--sent);
   color: white;
 }
 .thumbnail {
@@ -758,6 +799,7 @@ pre {
   border: 1px solid var(--line);
 }
 #compose {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--card);
@@ -770,6 +812,22 @@ pre {
 #compose:focus-within {
   border-color: color-mix(in srgb, var(--ink) 19%, transparent);
 }
+#completion {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: min(100%, 480px);
+  max-height: min(32vh, 300px);
+  overflow: auto;
+  background: var(--card);
+  border: 1px solid var(--line);
+  padding: 5px;
+  border-radius: 18px;
+  box-shadow: var(--shadow);
+  z-index: 9;
+}
+#completion .chosen { background: var(--tint); }
+#completion .main > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #composeRow {
   display: flex;
   gap: 9px;
@@ -927,7 +985,7 @@ pre {
 .card small {
   margin-top: 1px;
 }
-.card .summary {
+.card .summary, .approval {
   overflow-wrap: anywhere;
   font-size: 13px;
   user-select: text;
@@ -938,6 +996,33 @@ pre {
 .card .row:hover {
   background: none;
 }
+.approval,.card .approval {color:var(--ink)}
+.approval > div + div{margin-top:6px}
+.approval summary,.taskGoal > summary {cursor:pointer;color:var(--dim);margin-top:6px}
+.taskGoal > summary{font-size:13px}
+.taskReview {min-width:0}
+.card.permissionCard {width: 484px}
+.taskPrompt {min-width:0;max-width:100%;margin-top:8px}
+.promptBody {font-size:13px;line-height:1.52;overflow-wrap:anywhere;user-select:text}
+.promptScope {display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px}
+.promptScope small,.rawTool summary{color:var(--dim);font-size:12px}
+.promptCaption{margin-top:4px}
+.operation{margin:7px 0;padding:9px 11px;overflow:auto;max-height:144px;white-space:pre-wrap;overflow-wrap:anywhere;border-radius:10px;border:1px solid var(--line);font:12px/1.55 Consolas,monospace;direction:ltr;unicode-bidi:isolate}
+.rawTool summary{cursor:pointer}
+.taskPrompt > .actions{margin-top:9px}
+.taskPrompt .actions button{max-width:100%}
+.scopePath,.riskLine{display:flex;gap:10px;line-height:1.7}
+.scopePath{flex-wrap:wrap;align-items:baseline}
+.scopePath small,.reviewCost,.riskLine span,.commonScope{color:var(--dim)}
+.commonScope{margin-bottom:5px}
+.riskLine span{flex:0 0 78px}
+.reviewCost{font-size:12px;margin-top:4px}
+.approval details,.receiptList{margin:6px 0;color:var(--dim);font-size:13px;overflow-wrap:anywhere;white-space:pre-wrap}
+.receiptList{max-width:90%;padding:2px 10px;user-select:text}
+.receiptList summary,.approval details summary{cursor:pointer;user-select:none}
+.approval details[open] summary,.receiptList[open] summary{margin-bottom:5px}
+.receiptList div{margin:3px 0}
+.amount{white-space:nowrap;display:inline-block}
 .card .row:hover .label {
   color: var(--focus);
 }
@@ -1025,7 +1110,10 @@ dialog[open] {
   flex-direction: column;
 }
 dialog::backdrop {
-  background: #11121a1a;
+  background: #11121a52;
+}
+body:has(#sheet[open]:not(.menu):not(.add)) #welcome {
+  visibility: hidden;
 }
 dialog.floating {
   width: min(calc(100% - 26px), 397px);
@@ -1251,7 +1339,7 @@ button.row {
   transition: left 0.14s;
 }
 .row.on .check {
-  background: var(--accent);
+  background: var(--sent);
 }
 .row.on .check::after {
   left: 15px;
@@ -1530,6 +1618,9 @@ body {
   box-shadow: -9px 0 45px #0002;
 }
 #railCorner {
+  display:flex;
+  align-items:center;
+  gap:8px;
   position: absolute;
   z-index: 4;
   top: 9px;
@@ -1658,9 +1749,19 @@ body {
   line-height: 1.52;
 }
 #railBody small.ell {
-  mask-image: linear-gradient(to right, #000 91%, transparent);
-  text-overflow: clip;
+  text-overflow: ellipsis;
 }
+#railBody[data-page=settings] [role=switch] small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+#railStop{font-size:12px;padding:5px 10px;height:30px}
+.overlay #rail:has(#railStop:not([hidden])) #identity{margin-top:32px}
+#shell.wideVideo:not(.empty){padding-top:48px}
+#shell.wideVideo:not(.empty) #profile{flex-direction:row;top:7px;gap:2px;max-width:calc(100% - 115px)}
+#shell.wideVideo:not(.empty) #avatar{width:33px;height:33px}
+#shell.wideVideo:not(.empty) #badge{margin-top:0}
+#railBody .jobLine:focus-visible small,#railBody .jobLine:hover small{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical}
 #railBody .railEmpty {
   font-size: 13px;
   text-align: center;
@@ -1813,14 +1914,67 @@ body {
 #welcome {
   display: none;
 }
+.diagnostics {
+  font: inherit;
+  user-select: text;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  margin: 8px 0;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: var(--soft);
+}
+.modelSetup {
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--dim);
+}
+.modelSetup summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding: 6px 0;
+}
+.docked .empty #thread {
+  display: none;
+}
 .docked .empty #welcome {
-  position: absolute;
-  inset: 40% 20px auto;
-  display: block;
+  display: flex;
+  padding: 40px 16px;
+  min-height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   font-size: clamp(21px, 2.1vw, 27px);
   line-height: 1.5;
   font-weight: 600;
+}
+#firstUsage {
+  margin-top: 12px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--dim);
+}
+#firstUsage:hover, #firstUsage:focus-visible {
+  color: var(--ink);
+  text-decoration: underline;
+}
+#starters {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 18px;
+}
+#starters .pill {
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--dim);
+}
+#starters .pill:hover, #starters .pill:focus-visible {
+  color: var(--ink);
+  background: var(--soft);
 }
 #replying {
   display: flex;
@@ -2033,4 +2187,29 @@ body {
   .jobMark.checking {
     animation: none;
   }
+}
+
+.nativeChoices .row[aria-pressed="true"] {
+  background: var(--soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+.nativeChoices .row[aria-pressed="false"] > svg {
+  visibility: hidden;
+}
+.nativeChoices .row .ell {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  text-overflow: clip;
+}
+
+.pluginHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pluginHeading button {
+  flex-shrink: 0;
+  color: var(--accent);
 }

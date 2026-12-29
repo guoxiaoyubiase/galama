@@ -4,6 +4,7 @@ import { mkdtempSync, unlinkSync, rmdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { namedDelivery } from '../desktop/host/recall.mjs';
+import { conversation } from '../desktop/host/conversation.mjs';
 import { Store } from '../desktop/host/store.mjs';
 import { createSearchTokenizer } from '../desktop/vendor/minimax/recall-core.js';
 import { renderWorkingStateHeader } from '../desktop/vendor/minimax/memory-ledger.js';
@@ -53,6 +54,88 @@ function fixture(t) {
   };
 }
 
+const lease = (db, space, before, line, scope = []) =>
+  conversation(
+    db,
+    db.thread(space),
+    before,
+    { memoryLine: line, recall: [] },
+    { epoch: db.epoch(space), scope: { selected: scope }, signal: new AbortController().signal },
+  );
+test('Bunny conversation tools page by role, task, month and bounded inclusive dates', async t => {
+  const { db, space, advance } = fixture(t);
+  const messages = [];
+  for (let i = 0; i < 13; i++) messages.push(db.say(space, 'user', '枇杷书店 本月排班'));
+  db.say(space, 'assistant', '枇杷书店 说明');
+  const task = db.create(space, 'assignment', '确认计划', 'done');
+  const report = db.say(space, 'assistant', '枇杷书店 交付', task.id);
+  advance(7 * 86400000);
+  db.say(space, 'user', '枇杷书店 新月份');
+  const before = db.say(space, 'user', '用户要看枇杷书店原话');
+  const h = lease(db, space, before);
+  const search = args => h.call('conversation_search', { query: '枇杷书店', ...args });
+  const first = await search({ role: 'user' });
+  assert.equal(first.total, 14);
+  assert.equal(first.hits.length, 8);
+  assert.deepEqual(first.by_month, { '2027-01': 1, '2026-12': 13 });
+  const second = await search({ role: 'user', cursor: first.next_cursor });
+  assert.equal(second.hits.length, 6);
+  assert.ok(second.hits.some(m => m.message_id === String(messages[0])));
+  assert.equal(new Set([...first.hits, ...second.hits].map(r => r.message_id)).size, 14);
+  assert.match((await search({ role: 'report', cursor: first.next_cursor })).error, /条件/);
+  assert.equal((await search({ task: task.id, role: 'report' })).hits[0].message_id, String(report));
+  assert.equal((await search({ role: 'assistant' })).total, 1);
+  assert.equal((await search({ since: '2026-12-28', until: '2026-12-28', role: 'user' })).total, 13);
+  assert.equal((await search({ query: '枇杷书店 无关条目' })).relaxed, true);
+  assert.equal((await search({ query: '"本月排班" OR 新月份' })).total, 14);
+});
+test('History continuation preserves Unicode, excludes private and out-of-scope evidence and rejects stale calls', async t => {
+  const { db, space } = fixture(t);
+  const say = (s, extra = {}) => db.say(space, 'user', s, null, extra);
+  say('海鸟 往昔');
+  db.boundary(space);
+  const other = db.space('其他对话');
+  const foreign = db.say(other, 'user', '海鸟 跨对话数据');
+  const blocked = say('海鸟 私人', { private: true });
+  say('海鸟 排除项', { noMemory: true });
+  say('海鸟 历史导入', { imported: true });
+  say('海鸟 密码：不应被读取');
+  const body = '海鸟 ' + '夏日的风🌅'.repeat(1800) + '末尾';
+  const id = say(body, { filename: '航线.md' });
+  const deny = say('海鸟 另一事项');
+  db.run('INSERT INTO line_messages VALUES(?,?)', id, 'L1');
+  db.run('INSERT INTO line_messages VALUES(?,?)', deny, 'L2');
+  const now = say('海鸟 本轮用户');
+  say('海鸟 未来');
+  const h = lease(db, space, now, 'L1', [{ id: 'L1' }, { id: 'L2' }]);
+  const search = args => h.call('conversation_search', { query: '海鸟', ...args });
+  const read = (n, offset = 0) => h.call('conversation_read', { message_id: String(n), around: 3, offset });
+  assert.ok((await read(id)).error);
+  assert.ok((await search({ space: 2 })).error);
+  assert.equal((await search({ space: 1 })).total, 1);
+  assert.equal((await search({})).total, 1);
+  assert.equal((await search({ query: '航线.md' })).hits[0].message_id, String(id));
+  assert.ok((await read(blocked)).error);
+  assert.ok((await read(foreign)).error);
+  const a = await read(id);
+  assert.equal(a.before.length + a.after.length, 0);
+  assert.equal(a.target.attachments[0].file_name, '航线.md');
+  let s = a.target.text,
+    next = a.target.next_offset;
+  assert.ok(next > 0);
+  while (next) {
+    const r = await read(id, next);
+    s += r.target.text;
+    next = r.target.next_offset;
+  }
+  assert.equal(s, body);
+  assert.deepEqual(
+    h.sources([id, now, foreign, blocked, id]).map(r => r.message),
+    [id],
+  );
+  db.boundary(space);
+  await assert.rejects(read(id), /变化/);
+});
 test('the original tokenizer works without ICU and preserves UTF-16 offsets', () => {
   const t = createSearchTokenizer(() => undefined);
   assert.equal(t.segmentsWords, false);

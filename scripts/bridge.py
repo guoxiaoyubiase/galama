@@ -17,6 +17,7 @@ BOOT = "out/main/win7.mjs"
 CHECK = "out/main/check.mjs"
 MAIN = "out/main/index.js"
 HOST = "out/host/index.js"
+HOST_PROTOCOL = "out/host/chunk-UO36ZWMI.js"
 BASE_SHA = "620703f3bf8e1905a52994de55f448dc6b9bf0a6752814248e0e5f38e5e4ea09"
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
@@ -41,7 +42,11 @@ def after(source, anchor, code):
 
 
 def main_entry(source):
-    return "import {windowReady as galamaWindowReady} from './galama.mjs';\n" + after(
+    # Observe only successful creation of an agent tab. No access to the
+    # current tab list or raw browser operations is passed to Galama.
+    source = after(source, 'return await this.closeTabDurably(y),this.withMeta(T,t,y,"closed")}',
+                   'galamaTab(t,y,()=>this.readTabViewport(y),v=>this.screenshotSurfaceCoordinator?.prepare(v));')
+    return "import {windowReady as galamaWindowReady, newBrowserTab as galamaTab} from './galama.mjs';\n" + after(
         source,
         'd.once("exit",p),d.on("message",T=>{',
         "if(T?.type==='galama:online'){galamaWindowReady(e,d);return;}",
@@ -51,6 +56,8 @@ def main_entry(source):
 def window_entry(source):
     if source.count('i(N,"sendOutbound");') != 1:
         raise RuntimeError("ZCode bot reply service has changed")
+    if source.count('i(SY,"observeRuntime")') != 1:
+        raise RuntimeError('ZCode background observer has changed')
     # Project and source-server service descriptors in the pinned v4 build.
     # Reuse only an already-online file service, never request a connection.
     source = "import * as galamaWindow from './galama-window.mjs';\n" + after(
@@ -59,6 +66,14 @@ def window_entry(source):
         "if(e.data?.type==='galama:window'){galamaWindow.link(e.ports[0]);return;}",
     )
     # ZCode has already authenticated and authorized the inbound request.
+    # On an explicit model setup, let ZCode register the exact provider ID
+    # expected by the CLI. No change to ordinary provider IDs or credentials.
+    source = after(
+        source,
+        'let c=new Set([...r.providers.keys(),...a.providers.keys()]),d=',
+        't.providerName==="小狐娘 · OpenAI"&&t.initialConfig?.access?.apiKey==="env:OPENAI_API_KEY"'
+        '&&t.initialConfig?.api?.baseUrl==="https://api.openai.com/v1"?galamaWindow.providerId(c):',
+    )
     # Keep its private reply channel and leave all ordinary messages alone.
     source = after(
         source,
@@ -75,7 +90,8 @@ def window_entry(source):
         "f.register(Jf,ls.service),",
         'galamaWindow.register(f.get(In),f.get(cn),host=>{const id=nn(Ao(host,"/"))?.sourceServerId;'
         "if(id)return rr.getOnlineSource(id)?.services.get(Ys)??Jn?.getOnlineConnection(id)?.services.fileService;},"
-        "()=>f.get(ra),o.agentSpawnFallbackCwd??process.cwd()),",
+        "()=>f.get(ra),o.agentSpawnFallbackCwd??process.cwd(),p,f.get(Bi),(ref,read,signal)=>SY(f.get(en),ref,read,signal),"
+        "{commands:()=>f.get(sa),plugins:()=>f.get(zi),agent:()=>f.get(en),providers:()=>f.get(Kc)}),",
     )
 
 
@@ -110,9 +126,7 @@ def ui(source):
     galama = """n==='galama'&&!on&&B?(0,$.jsx)('main',{
       'data-testid':'galama-desktop-main',className:'flex h-full min-h-0 flex-1 flex-col bg-background',
       children:(0,$.jsx)(h6,{isDesktop:!!B,sectionLabel:'小狐娘',ariaLabel:'小狐娘',
-      children:(0,$.jsx)('iframe',{'data-galama-main':'true','data-project':L?'':(I||''),
-      title:'小狐娘',src:'./galama/index.html',sandbox:'allow-scripts',
-      style:{display:'block',flex:'1 1 0%',width:'100%',minHeight:0,border:'none'}})})}):""".replace(
+      children:(0,$.jsx)(GalamaDesktop,{project:L?'':(I||'')})})}):""".replace(
         "\n", ""
     )
     change(view, galama + view, 2)
@@ -139,13 +153,23 @@ def ui(source):
     change(
         old,
         old
-        + "(0,Q.useEffect)(()=>{const open=()=>{Cr();mr('galama')};window.addEventListener('galama:navigate',open);return()=>window.removeEventListener('galama:navigate',open)},[Cr]);",
+        + "(0,Q.useEffect)(()=>{const open=()=>{Cr();mr('galama')},market=()=>{Cr();mr('plugin-store')};"
+        "window.addEventListener('galama:navigate',open);window.addEventListener('galama:market',market);"
+        "return()=>{window.removeEventListener('galama:navigate',open);window.removeEventListener('galama:market',market)}},[Cr]);",
     )
     change(
         "on&&(n===`automations`||n===`plugin-store`)",
         "on&&(n===`automations`||n===`plugin-store`||n===`galama`)",
     )
-    return source
+    # These names identify the pinned Desktop's V4 conversation components.
+    # Fail at packaging time if the native interaction contract has changed.
+    for anchor in ("function hk({scope:", "function ZD(", "function mk()", "function HMn({sessionId:", "function jtr({workspacePath:", "function EU(", "function wh()", " as jo,"):
+        if source.count(anchor) != 1:
+            raise ValueError("ZCode review binding changed: " + anchor)
+    pending = read("window/pending.mjs")
+    if pending.count("export function galamaPending(") != 1 or "function galamaPending(" in source:
+        raise ValueError("ZCode interaction routing changed")
+    return source + "\n;\n" + pending.replace("export function galamaPending(", "function galamaPending(") + "\n" + read("renderer/review.js") + "\n"
 
 
 def shell(source):
@@ -193,6 +217,17 @@ def integrate(base, out, extras):
         UI: ui,
         MAIN: main_entry,
         HOST: window_entry,
+        # Mirror the pinned CLI's optional tool.updated fields in the v4 Host.
+        # Skill metadata is recorded on completion, scope on tool start.
+        # Keep the strict envelope, display descriptor and native approval.
+        HOST_PROTOCOL: lambda s: after(
+            s,
+            "Yo=e.object({toolCallId:g,toolName:e.string().optional()",
+            ",display:uc.optional(),pluginId:g.optional(),readOnly:e.boolean().optional()"
+            ',sideEffectScope:e.enum(["workspace","userInteraction","session","system","none","network"]).optional()'
+            ",skillMetadata:e.object({name:e.string(),source:e.string(),"
+            "qualifiedName:e.string().optional(),pluginId:g.optional()}).strict().optional()",
+        ),
         CHECK: lambda s: after(
             s,
             "  const tools = join(process.resourcesPath, 'tools');",

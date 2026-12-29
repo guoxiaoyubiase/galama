@@ -29,6 +29,7 @@ export function controlBar({ refresh, openPanel, focus }) {
     editing = enabled ? current.token : null;
     editor.hidden = !editing;
     main.hidden = !!editing;
+    for (const b of box.querySelectorAll('[data-previous]')) b.hidden = !!editing;
     if (editing) input.focus();
     else {
       input.value = '';
@@ -37,6 +38,7 @@ export function controlBar({ refresh, openPanel, focus }) {
   }
   async function apply(lease, operation, goal) {
     const { id, space, token, revision } = lease;
+    if (editing === token && operation === 'resume') return;
     await act('control', {
       id,
       space,
@@ -46,7 +48,7 @@ export function controlBar({ refresh, openPanel, focus }) {
       goal,
       confirm: operation === 'replace' || operation === 'allow',
     });
-    if (editing === token && operation !== 'pause') edit(false);
+    if (editing === token && ['replace', 'stop'].includes(operation)) edit(false);
     await refresh();
   }
   const submit = async () => {
@@ -67,7 +69,9 @@ export function controlBar({ refresh, openPanel, focus }) {
     }
   });
   editor.append(
-    icon('x', '取消改口，保持暂停', () => edit(false)),
+    icon('x', '取消改口，保持暂停', () => {
+      if (!busy) edit(false);
+    }),
     input,
     icon('send', '确认改口并继续', submit),
   );
@@ -122,7 +126,13 @@ export function controlBar({ refresh, openPanel, focus }) {
           'opCandidate',
           span('核对目标窗口 · ' + candidate.app),
           element('strong', '', candidate.title),
-          element('small', '', '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。'),
+          element(
+            'small',
+            '',
+            candidate.readText
+              ? '窗口中可见的标签和状态文字会交给模型。请先确认没有敏感内容。'
+              : '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。',
+          ),
         );
         box.replaceChildren(
           text,
@@ -153,6 +163,10 @@ export function controlBar({ refresh, openPanel, focus }) {
         return;
       }
       pause.disabled = correct.disabled = lease.replacing;
+      for (const button of [pause, correct]) {
+        button.dataset.previous = '';
+        button.hidden = !!editing;
+      }
       box.replaceChildren(info, pause, correct, stop);
     },
     send: ({ operation, goal }) => apply(current, operation, goal),

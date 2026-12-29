@@ -1,7 +1,7 @@
 // Interpret only the user's approved text. Nothing here relies on page
 // instructions, model claims or an ambient selection on the desktop.
 import { sensitive, unquoted, affirmative } from '../shared/content.mjs';
-import { webInputs } from '../shared/web-policy.mjs';
+import { webInputs, pageActions, requestedTabs } from '../shared/web-policy.mjs';
 import { ensure, text } from '../shared/spec.mjs';
 export function namedWindow(goal) {
   const pattern =
@@ -36,16 +36,23 @@ function controlList(source, match, label, quoted, target) {
   return names.filter(Boolean);
 }
 
+export function requestText(goal) {
+  const mask = unquoted(goal);
+  const reads =
+    /(?:读取|读出|念出|查看|核对|告诉我|检查)(?:一下)?(?:当前|这个|该)?(?:窗口|界面|屏幕|状态栏|状态)(?:上|中|里|的|内|可见|显示)*?(?:显示了什么|文字|文本|状态|内容|提示)|\bread (?:the )?(?:visible |window |status )+text\b/giu;
+  return [...mask.matchAll(reads)].some(m => affirmative(mask, m.index));
+}
+
 // Derive checks only from the approved text. Page content can never add an
 // action or increase a budget. Unknown phrasings still go to the operator.
 function readbackPlan({ target, goal }) {
   const named = [];
   if (target === 'notepad') return { named };
-  const source = goal.replace(/https:\/\/[^\s，。]+/gi, ' ');
+  const source = goal.replace(/https?:\/\/[^\s，。；、！]+/gi, part => ' '.repeat(part.length));
   const countText = unquoted(source);
   const upper = /(?:最多|至多|不超过|at most|up to)/iu.test(countText);
   const numeric =
-    target === 'browser' && !/(?:至少|不用|无需|不要|不必|禁止|at least|do not|don't)/iu.test(countText)
+    target !== 'window' && !/(?:至少|不用|无需|不要|不必|禁止|at least|do not|don't)/iu.test(countText)
       ? countText.match(
           /([一两二三四五六七八九十]|\d+)\s*(?:次|个)\s*点击|点击\s*([一两二三四五六七八九十]|\d+)\s*次|\b(\d+)\s+clicks?\b/iu,
         )
@@ -60,11 +67,11 @@ function readbackPlan({ target, goal }) {
   // Read literal fields, quoted controls and explicitly named links. Never
   // treat text to be filled into a field as a second command.
   const actions =
-    /(填写|填入|输入(?!框)|填|写入?|切换到?|点击|展开|点|click(?: on)?)\s*(?:一下|该页的|页面上的|the )?\s*(?:[「“"‘]([^」”"’\n]+)[」”"’]|([^，。；、\n「“"‘]{1,130}?)\s*(?:页内链接|链接|按钮|标签页|link\b)|([\p{L} ]{1,30})(?=[、。，,;；\n]|$))/giu;
+    /(填写|填入|输入(?!框)|填|写入?|切换到?|点击|展开(?!树?节点|目录项)|(?<!节|焦|要|地|起|终|网|时|特|重|观|标)点|click(?: on)?)\s*(?:一下|该页的|页面上的|the )?\s*(?:[「“"‘]([^」”"’\n]+)[」”"’]|([^，。；、\n「“"‘]{1,130}?)\s*(?:页内链接|链接|按钮|标签页|link\b)|([\p{L} ]{1,30})(?=[、。，,;；\n]|$))/giu;
   for (const m of source.matchAll(actions)) {
     if (!affirmative(countText, m.index)) continue;
     const kind = /^(?:填|输入|写)/.test(m[1]) ? 'fill' : m[1].startsWith('切换') ? 'tab' : 'click';
-    if (target === 'browser' && kind !== 'click') continue;
+    if (target !== 'window' && kind !== 'click') continue;
     if (m[4] && (target !== 'window' || kind === 'fill')) continue;
     const label = (m[2] || m[3] || m[4]).trim();
     const field =
@@ -81,8 +88,25 @@ function readbackPlan({ target, goal }) {
         named.push({ kind, label: name, index: m.index });
   }
   if (target === 'window') {
+    const scroll =
+      /(?:列表|面板|树|区域)\s*[「“"]([^」”"\n]{1,80})[」”"]\s*(?:滚动|滚|滑动|翻|定位)?到(?:最)?(顶端|顶部|开头|底部|底端|末尾)/gu;
+    for (const m of source.matchAll(scroll)) {
+      if (!affirmative(countText, m.index)) continue;
+      named.push({
+        kind: /^(顶|开)/.test(m[2]) ? 'scrollTop' : 'scrollBottom',
+        label: m[1].trim(),
+        index: m.index,
+      });
+    }
+    const items =
+      /(选择|选中|展开|折叠|收起)\s*(?:列表项|列表中的|树节点|节点|目录项)\s*[「“"]([^」”"\n]{1,80})[」”"]/gu;
+    for (const m of source.matchAll(items)) {
+      if (!affirmative(countText, m.index)) continue;
+      const kind = m[1] === '展开' ? 'openNode' : /^选/u.test(m[1]) ? 'item' : 'closeNode';
+      named.push({ kind, label: m[2].trim(), index: m.index });
+    }
     const switches =
-      /(取消勾选|取消选中|勾选|选中|选择单选项|uncheck|check|select)\s*(?:复选框|单选项)?\s*(?:[「“"]([^」”"\n]+)[」”"]|([\p{L} ]{1,32})(?=[、。，,;；\n]|$))/giu;
+      /(取消勾选|取消选中|勾选|选中(?!了|的|哪|什么|列表项)|选择单选项|uncheck|check|select)\s*(?:复选框|单选项)?\s*(?:[「“"]([^」”"\n]+)[」”"]|([\p{L} ]{1,32})(?=[、。，,;；\n]|$))/giu;
     for (const m of source.matchAll(switches)) {
       if (!affirmative(countText, m.index)) continue;
       const kind = /^(?:取消|uncheck)/i.test(m[1])
@@ -94,7 +118,14 @@ function readbackPlan({ target, goal }) {
         named.push({ kind, label: name, index: m.index });
     }
   }
-  if (target === 'browser') named.push(...webInputs(source));
+  if (target === 'browser') {
+    named.push(...webInputs(source), ...pageActions(goal));
+    const tabs = requestedTabs(goal);
+    for (let i = 1; i < tabs.length; i++) {
+      if (new URL(tabs[i]).href === new URL(tabs[0]).href) continue;
+      named.push({ kind: 'page', label: '标签页 ' + (i + 1), index: goal.indexOf(tabs[i]) });
+    }
+  }
   const ordered = named.sort((a, b) => a.index - b.index).map(({ index: _index, ...entry }) => entry);
   if (target === 'window') {
     const freeFill =
@@ -127,7 +158,7 @@ function remaining(plan, history) {
   };
 }
 
-const explicit = new Set(['check', 'uncheck', 'select', 'siteSearch', 'find']);
+const explicit = new Set(['check', 'uncheck', 'select', 'siteSearch', 'find', 'scroll', 'history', 'page']);
 function eligible(choice, checks) {
   const next = checks.named[0];
   if (checks.window) {
@@ -156,6 +187,14 @@ const description = {
   follow: '打开',
   siteSearch: '站内搜索',
   find: '页内查找',
+  history: '浏览历史',
+  scroll: '滚动到',
+  page: '切换到',
+  item: '选择列表项',
+  scrollTop: '滚到顶部',
+  scrollBottom: '滚到底部',
+  openNode: '展开节点',
+  closeNode: '折叠节点',
 };
 function content(choice, plan, goal) {
   const { kind } = choice;
@@ -181,4 +220,5 @@ function content(choice, plan, goal) {
   return value;
 }
 
+export const namedControls = new Set(['item', 'openNode', 'closeNode', 'tab', 'scrollTop', 'scrollBottom']);
 export { prohibited, description, eligible, readbackPlan, remaining, content };

@@ -2,7 +2,7 @@
 // plain observations, and sends a vetted URL or an index from the last view.
 import { ensure } from '../shared/spec.mjs';
 import { openPublic } from './web-page.mjs';
-import { interactive } from './interactive.mjs';
+import { tabs } from './web-tabs.mjs';
 
 export function webSurfaces(context) {
   const views = new Map();
@@ -29,7 +29,7 @@ export function webSurfaces(context) {
         try {
           const surface = (entry.surface =
             kind === 'interactive'
-              ? await interactive(context, request, guard, () => {})
+              ? await tabs(context, request, guard, () => {})
               : await openPublic(context, request, guard));
           guard.throwIfAborted();
           if (kind === 'read')

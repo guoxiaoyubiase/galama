@@ -51,14 +51,27 @@ export function serviceSkills(get, fallback) {
   };
 }
 export function skillName(goal) {
-  return /^[@$]([a-z][a-z0-9-]{0,63})(?=\s|$)/.exec(goal)?.[1];
+  return (
+    /^[@$]([a-z][a-z0-9-]{0,63})(?=\s|$)/.exec(goal)?.[1] ||
+    /^(\/[\p{L}\d][\p{L}\d._:/-]{0,90})(?=\s|$)/u.exec(goal)?.[1]
+  );
 }
 export async function listSkills(device, windowId, roots, name) {
   const builtin = builtins.find(item => item.name === name);
   if (builtin) return builtin;
-  const found = await device.skills(windowId, { roots, name });
+  const command = name?.startsWith('/');
+  const found = await device.skills(windowId, { roots, name, ...(command ? { commands: true } : {}) });
   if (!name) return builtins.concat(found);
   const items = found.filter(item => item.name === name);
+  if (command) {
+    ensure(
+      items.length === 1,
+      items.length
+        ? '有同名命令，请先选定一个项目。'
+        : '未找到已启用的 ZCode 文字命令。请从「命令与扩展」选择。',
+    );
+    return { ...items[0], command: true };
+  }
   ensure(
     items.length === 1,
     items.length ? '有同名技能，请在事项中选定一个项目。' : '没有这个已启用的文本技能，请在 ZCode 中检查。',

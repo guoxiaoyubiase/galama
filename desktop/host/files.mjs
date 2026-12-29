@@ -13,6 +13,7 @@ import {
 import { dirname, join, relative, resolve, isAbsolute, parse, sep, extname, basename } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
+import { textFile, textLimit, documentName, documentLimit } from '../shared/attachments.mjs';
 import { ensure, relativeFile } from '../shared/spec.mjs';
 import { digest, sensitive } from '../shared/content.mjs';
 
@@ -34,6 +35,15 @@ export async function folder(path) {
   const real = await realpath(path);
   ensure(relative(real, path) === '' && !/^[\\/]{2}/.test(real), '请使用本地真实目录。');
   return real;
+}
+export async function projectFolder(path, data) {
+  const real = await folder(path);
+  ensure(!inside(real, data) && !inside(data, real) && relative(real, data) !== '', '请选取独立的项目目录。');
+  return real;
+}
+export async function folderStamp(root) {
+  const info = await lstat(root, { bigint: true });
+  return digest([root, info.dev, info.ino, info.birthtimeNs].join('\n'));
 }
 export async function target(root, name, { create = false, missing = false } = {}) {
   const base = await folder(root);
@@ -84,12 +94,12 @@ export function asText(bytes) {
   ensure(!content.includes('\0'), '仅支持 UTF-8 文本。');
   return content;
 }
-export async function selectedText(path) {
-  const id = relativeFile(basename(path));
-  ensure(types.test(id) && !privateName.test(id), '请选取普通文本或代码文件。');
-  const content = asText(await bytesAt(path, await lstat(path), 96 * 1024));
-  ensure(content.length <= 42000 && !sensitive(content), '文件可能含凭证或超过 42,000 字，未发送。');
-  return { name: id, content };
+export async function selectedText(path, native) {
+  ensure(!/^[\\/]{2}/.test(path), '请选择本地文件。');
+  const name = basename(path);
+  const extract = documentName.test(name);
+  const bytes = await bytesAt(path, await lstat(path), extract ? documentLimit : textLimit);
+  return extract ? native.document(name, bytes) : textFile(name, bytes);
 }
 // Build an input snapshot. No dotfiles, symlinks, hard links, dependencies,
 // executable project hooks or generated caches enter the detached CLI profile.

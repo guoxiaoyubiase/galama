@@ -1,3 +1,4 @@
+import { forWorker } from '../shared/attachments.mjs';
 import { periodText, nextOccurrence } from './schedule.mjs';
 import { basename } from 'node:path';
 import { ensure } from '../shared/spec.mjs';
@@ -5,7 +6,8 @@ import { sensitive } from '../shared/content.mjs';
 import { bindLine } from './worklines.mjs';
 import { remoteProject } from '../shared/scope.mjs';
 import { directLaunch, fmt } from './actions.mjs';
-import { namedWindow } from './control-policy.mjs';
+import { namedWindow, requestText } from './control-policy.mjs';
+import { approvedPages } from '../shared/web-policy.mjs';
 
 const verifyText = {
   'node-test': '将在临时副本执行原有 Node 测试及引用的新代码。仅限可信项目，测试代码可能访问网络或本机资源。',
@@ -14,7 +16,7 @@ const verifyText = {
 };
 const controls = {
   browser:
-    '在隔离浏览器操作同站公开页，最多 12 步。明确要求站内搜索时，搜索词会传给该站。相关文字交给模型，不使用你的账号。',
+    '在隔离标签中浏览列出的网站，各标签内只跟随同站链接，合计最多 12 步。站内搜索仅发送指定词。相关文字交给模型，不使用你的账号。',
   window:
     '确认后请在 5 秒内把鼠标移到目标窗口。仅限此窗口，最多 12 步。支持普通输入框、标签页、浏览按钮和显示选项。控件名称及操作结果将交给模型。',
   notepad: '打开新的空白记事本，写入指定文字并回读核对。不会保存或发送。',
@@ -56,7 +58,9 @@ function approval(p, settings, input, scope) {
     );
   }
   if (p.kind === 'computer') {
-    const video = '实况仅在本机显示，画面不传给模型。';
+    const video =
+      (p.readText ? '本次还会将可见的标签和状态文字交给模型，跳过输入框内容。' : '') +
+      '实况仅在本机显示，画面不传给模型。';
     if (p.target === 'window' && p.windowTitle)
       return (
         '只匹配标题完整等于「' +
@@ -145,11 +149,22 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
       p.previous = priorJob.id;
       p.previousFile = ref?.file;
     }
+    // A cited read-only report has no file version to stage. Its original
+    // private session may still be continued within the exact same scope.
+    if (ref?.file) p.previousFile = ref.file;
+    else if (
+      cited?.kind === 'assignment' &&
+      !previous &&
+      !priorJob &&
+      cited.payload.root === p.root &&
+      cited.state === 'done'
+    )
+      p.continueSession = cited.id;
     p.repairLimit = bound.root && step.mode === 'produce' ? settings.repairLimit : 0;
     // Live briefs and optional memory are resolved at launch, never copied
     // into queued jobs, retries, recurring rules or persisted handoffs.
     p.usePreferences = true;
-    p.inputAttachment = upload?.image ? undefined : upload;
+    p.inputAttachment = forWorker(upload);
   }
   ensure(
     !sensitive(
@@ -162,8 +177,18 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
   if (p.kind === 'computer' && p.target === 'window') {
     const title = namedWindow(p.goal);
     if (title) p.windowTitle = title;
+    if (requestText(p.goal)) p.readText = true;
   }
+  if (p.kind === 'computer' && p.target === 'browser') {
+    p.pages = approvedPages(p.url, p.goal);
+  }
+  if (
+    turn.payload.tools?.mobile &&
+    (p.kind === 'browse' || (p.kind === 'computer' && p.target === 'browser'))
+  )
+    p.mobile = true;
   let warning = approval(p, settings, input, scope);
+  if (p.mobile) warning = '按手机宽度预览（390 × 844）。' + warning;
   // Only extend an existing, explicit approval. A simple inspection keeps
   // its original cost and never silently acquires paid retry permission.
   if (
@@ -211,6 +236,16 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
   if (warning) {
     p.needsApproval = true;
     p.approval = warning;
+    if (p.kind === 'assignment' && p.mode === 'inspect' && p.root && !p.verify && !remoteProject(p.root)) {
+      p.disclosure = {
+        turn: p.n,
+        project: basename(p.root),
+        path: p.root,
+        limit: p.repairLimit || 0,
+        compose: p.includesComposition ? settings.repairLimit : 0,
+        original: warning,
+      };
+    }
   }
   return p;
 }

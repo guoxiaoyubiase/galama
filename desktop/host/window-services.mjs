@@ -39,6 +39,13 @@ export function windowServices(methods = {}) {
   return {
     attach,
     catalog,
+    sessions(id, input, signal) {
+      // Only receipt tracking may move to another local window after restart.
+      const host = id == null && input.op === 'progress' ? windows.values().next().value : windows.get(id);
+      ensure(host, pending);
+      const timeout = AbortSignal.timeout(input.requestId ? 45000 : 15000);
+      return host.call('sessions', input, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    },
     snapshot,
     skills,
     close() {

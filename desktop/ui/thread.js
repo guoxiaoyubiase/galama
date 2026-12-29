@@ -21,6 +21,7 @@ function message(ui, m, prior, items, files) {
     (j &&
     [
       'assignment',
+      'session',
       'watch',
       'schedule',
       'research',
@@ -32,20 +33,35 @@ function message(ui, m, prior, items, files) {
     ].includes(j.kind)
       ? { job: j.id, title: j.title }
       : null);
-  if (reference) n.append(referenceLink(reference));
+  if (reference && !(j && busy(j) && !m.extra.reference)) n.append(referenceLink(reference));
   const meta = element('div', 'meta');
   if (!j || !busy(j)) {
     const bubble = messageText(m.body, user);
-    const upload = user && state.uploads?.find(v => v.n === m.n);
-    if (upload?.thumbnail) {
-      const img = element('img');
-      img.src = upload.thumbnail;
-      img.alt = upload.title;
-      const pic = element('button', 'sentPhoto', img);
-      pic.onclick = showPanel('sent', { id: upload.id });
-      n.append(pic);
-    } else if (m.extra.filename)
-      bubble.prepend(element('span', 'fileName', svg('paper'), span(m.extra.filename)));
+    if (user && m.extra.filename) {
+      const uploads = state.uploads?.filter(v => v.n === m.n) || [];
+      const files = m.extra.files || [{ id: uploads[0]?.id, name: m.extra.filename }];
+      const links = [];
+      for (const [i, f] of files.entries()) {
+        const upload = uploads.find(v => v.id === f.id);
+        const label = (files.length > 1 ? i + 1 + ' · ' : '') + f.name;
+        if (upload?.thumbnail) {
+          const img = element('img');
+          img.src = upload.thumbnail;
+          img.alt = label;
+          const pic = element('button', 'sentPhoto', img);
+          pic.onclick = showPanel('sent', { id: f.id });
+          n.append(pic);
+        } else {
+          const file = element(upload ? 'button' : 'span', 'fileName', svg('paper'), span(label));
+          if (upload) {
+            file.title = '查看附件';
+            file.onclick = showPanel('sent', { id: f.id });
+          }
+          links.push(file);
+        }
+      }
+      bubble.prepend(...links);
+    }
     n.append(bubble);
   }
   if (m.extra.choices) {
@@ -55,6 +71,27 @@ function message(ui, m, prior, items, files) {
     }
   }
   if (m.extra.quote) n.append(element('div', 'quotation', m.extra.quote));
+  if (m.extra.receipts?.length) {
+    n.append(
+      element(
+        'details',
+        'receiptList',
+        element('summary', '', '查看操作记录 · ' + m.extra.receipts.length + ' 步'),
+        ...m.extra.receipts.map(t => element('div', '', t)),
+      ),
+    );
+  }
+  if (m.extra.history?.length)
+    n.append(element('div', 'sources', ...m.extra.history.map(ref => referenceLink(ref))));
+  if (m.extra.nativeLinks?.length) {
+    const list = element('div', 'sources nativeLinks');
+    for (const { label, args } of m.extra.nativeLinks) {
+      const b = btn(label, 'code', () => openPanel('sessions', { ...args }), 'chip');
+      b.title = label;
+      list.append(b);
+    }
+    n.append(list);
+  }
   if (m.extra.links?.length) {
     const list = element('div', 'sources');
     m.extra.links.forEach((l, i) => {
@@ -76,12 +113,17 @@ function message(ui, m, prior, items, files) {
     n.append(list);
   }
   if (j) {
-    if (busy(j)) n.append(jobCard(j));
-    else {
+    if (busy(j)) {
+      const prev = items.get(prior?.job);
+      const shared =
+        j.approval && prev?.approval?.turn === j.approval.turn && prev.approval.original === prev.note;
+      n.append(jobCard(j, !shared));
+    } else {
       for (const f of files.get(j.id) || []) n.append(fileCard(f));
       if (
         j.question ||
         scheduled(j) ||
+        j.kind === 'session' ||
         j.kind === 'reminder' ||
         ['interrupted', 'failed'].includes(j.state)
       ) {

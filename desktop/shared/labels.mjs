@@ -41,4 +41,4 @@ export const states = {
 export const ongoing = j => ['running', 'queued', 'checking', 'blocked'].includes(j.state);
 export const needed = j => ['waiting', 'attention', 'interrupted'].includes(j.state) || !!j.obstacle;
 export const scheduled = j => ['scheduled', 'paused'].includes(j.state);
-export const busy = j => ongoing(j) || j.state === 'waiting';
+export const busy = j => ongoing(j) || j.state === 'waiting' || !!j.tracking;

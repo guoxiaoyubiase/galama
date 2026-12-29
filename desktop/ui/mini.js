@@ -61,11 +61,11 @@ export function createMini() {
       .filter(n => !jobs.some(j => j.id === n.job))
       .map(n => {
         const j = data.jobs.find(job => job.id === n.job && job.kind !== 'turn');
-        return { id: j?.id, space: n.space, n: n.n, title: j?.title || n.title, sub: n.body };
+        return { id: j?.id, space: n.space, n: n.n, title: n.matter || j?.title || n.title, sub: n.body };
       });
     // Keep the latest reply reachable even with five or more ongoing jobs.
-    if (!unread.length) return active.slice(0, 5);
-    return [unread[0], ...active, ...unread.slice(1)].slice(0, 5);
+    if (!unread.length) return active;
+    return [unread[0], ...active, ...unread.slice(1)];
   }
   function measure() {
     const width = expanded || writing ? 410 : 170;
@@ -94,7 +94,7 @@ export function createMini() {
     updates.hidden = !expanded;
     updates.replaceChildren();
     if (expanded)
-      for (const entry of list) {
+      for (const entry of list.slice(0, 5)) {
         const item = element('button', 'miniItem', span(entry.title), element('small', 'ell', entry.sub));
         item.onclick = safely(async () => {
           if (entry.space !== data.space.id) await act('switch', { id: entry.space });
@@ -102,6 +102,8 @@ export function createMini() {
         });
         updates.append(item);
       }
+    if (expanded && (list.length > 5 || data.unread > 5))
+      updates.append(btn('查看全部进展', 'right', () => open('activity'), 'miniMore'));
     measure();
   }
   profile.onpointerdown = e => {

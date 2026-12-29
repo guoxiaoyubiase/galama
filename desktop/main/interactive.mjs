@@ -9,6 +9,7 @@ import {
   rank,
   excerpt,
   webInputs,
+  pageActions,
   searchAddress,
   publicPage,
 } from '../shared/web-policy.mjs';
@@ -16,10 +17,18 @@ import { ensure, InputError } from '../shared/spec.mjs';
 import { sensitive } from '../shared/content.mjs';
 import { inspect } from './web-dom.mjs';
 
-function choices(page, current, visited, used, goal) {
+function choices(page, current, visited, used, goal, trail, cursor) {
   const origin = new URL(current).origin;
   const links = new Map();
   const inputs = webInputs(goal);
+  for (const action of pageActions(goal)) {
+    const { kind, label } = action;
+    if (kind === 'page') continue;
+    const target = kind === 'history' ? trail[cursor + (label === '后退' ? -1 : 1)] : current;
+    if (!target || (kind === 'scroll' && !page.viewport)) continue;
+    const id = [current, kind, label, action.index, cursor].join('|');
+    links.set(id, { kind, label, id, key: kind === 'history' ? -4 : -3, href: target, score: 3000 });
+  }
   const find = inputs.find(
     item => item.kind === 'find' && !used.has([current, 'find', item.label].join('|')),
   );
@@ -70,10 +79,13 @@ export async function interactive(context, request, signal, progress) {
   const pages = [],
     visited = new Set(),
     used = new Set();
-  let current, view;
+  let current,
+    view,
+    cursor = -1;
+  const trail = [];
   async function inspectPage(index = -1, term = '', beforeNavigation = false) {
     signal.throwIfAborted();
-    ensure(Number.isSafeInteger(index) && index >= -2 && index < 550, '网页选项已过期。');
+    ensure(Number.isSafeInteger(index) && index >= -3 && index < 550, '网页选项已过期。');
     // Only a checked numeric index and base64-encoded literal enter the
     // private world. They are data, never selectors or executable fragments.
     const encoded = Buffer.from(term, 'utf8').toString('base64');
@@ -112,7 +124,8 @@ export async function interactive(context, request, signal, progress) {
       title: page.title,
       url: current,
       body,
-      choices: choices(page, current, visited, used, goal),
+      viewport: page.viewport,
+      choices: choices(page, current, visited, used, goal, trail, cursor),
     };
     return view;
   }
@@ -120,6 +133,7 @@ export async function interactive(context, request, signal, progress) {
     current = await host.navigate(url);
     ensure(!visited.has(current), '网页跳回了已访问的内容，请手动核对。');
     visited.add(current);
+    trail.splice(++cursor, trail.length, current);
     await observe();
     pages.push({ title: view.title, url: current });
   }
@@ -135,12 +149,29 @@ export async function interactive(context, request, signal, progress) {
         return observe();
       },
       async perform(choice) {
-        ensure(view.choices.includes(choice) && !used.has(choice.id), '网页选项已过期。');
+        const navigation = choice.kind === 'history' || choice.kind === 'scroll';
+        ensure(view.choices.includes(choice) && (navigation || !used.has(choice.id)), '网页选项已过期。');
         const currentPage = await inspectPage();
-        const fresh = choices(currentPage, current, visited, used, goal).find(c => c.key === choice.key);
+        const fresh = choices(currentPage, current, visited, used, goal, trail, cursor).find(
+          c => c.key === choice.key && c.id === choice.id,
+        );
         ensure(fresh?.id === choice.id && fresh?.href === choice.href, '网页选项已改变，已停止。');
-        used.add(choice.id);
+        if (!navigation) used.add(choice.id);
         signal.throwIfAborted();
+        if (choice.kind === 'history') {
+          current = await host.navigate(choice.href);
+          ensure(current === choice.href, '历史页面的地址已发生变化，已停止。');
+          cursor += choice.label === '后退' ? -1 : 1;
+          await observe();
+          return '已' + choice.label + '并回读「' + view.title + '」。';
+        }
+        if (choice.kind === 'scroll') {
+          const before = currentPage.viewport.top;
+          await observe(choice.key, choice.label);
+          const { top, bottom } = view.viewport;
+          if (top === before) return '已核对滚动位置，当前就在' + (top === 0 ? '页首' : '页底') + '。';
+          return '已滚动到' + choice.label + '，当前位置 ' + top + ' / ' + bottom + '。';
+        }
         if (choice.kind === 'siteSearch') {
           await inspectPage(choice.key, choice.label, true);
           searches.add(choice.href);

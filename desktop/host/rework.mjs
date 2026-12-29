@@ -2,6 +2,7 @@ import { ensure } from '../shared/spec.mjs';
 import { startReview, conclude, receipt, recheck, verifyReviewed } from './verdict.mjs';
 import { columnIssue } from './documents.mjs';
 import { approvedPlan } from './build.mjs';
+import { continuity } from './continuity.mjs';
 import { connected } from './worklines.mjs';
 import { sensitive } from '../shared/content.mjs';
 import { reviewRetry } from '../vendor/minimax/bunny-core.js';
@@ -48,6 +49,41 @@ function checkpoint(job, result, round) {
       digest,
       meta: JSON.stringify(meta),
     })),
+  };
+}
+
+function onPause(engine, job, round) {
+  const { db } = engine,
+    p = job.payload;
+  if (p.inputAttachment || p.noMemory || remoteProject(p.root)) return;
+  function allowed() {
+    return !engine.closed && db.job(job.id).state === 'paused' && connected(db, job.space, p.root, p.line);
+  }
+  return {
+    allowed,
+    save(files) {
+      if (!allowed()) return false;
+      const row = db.job(job.id);
+      const saved = checkpoint(job, { files }, round);
+      db.change(row, 'paused', '已保留 ' + files.length + ' 份未验收的草稿，继续时会核对原件。', {
+        ...row.payload,
+        checkpoint: saved,
+        reviewInput: undefined,
+        gate: undefined,
+      });
+      return true;
+    },
+    failed() {
+      if (!allowed()) return;
+      const row = db.job(job.id);
+      db.change(
+        row,
+        'paused',
+        row.payload.checkpoint
+          ? '未能核对新草稿，已保留上一轮版本。'
+          : '未能核对草稿，继续时将从原要求开始。',
+      );
+    },
   };
 }
 
@@ -146,11 +182,13 @@ export async function runAssignment(engine, job, signal) {
   let repair, initialResults;
   for (let round = 1; round <= limit + 1; round++) {
     current();
+    const state = p.reviewOnly ? undefined : continuity(db, job, repair);
     const result = p.reviewOnly
       ? await recheck(engine, job, signal)
-      : await engine.worker.run(job, signal, progress, prior, repair);
+      : await engine.worker.run(job, signal, progress, prior, repair, state, onPause(engine, job, round));
     if (!p.reviewOnly) db.usage('worker', result.use);
     current();
+    if (state?.record) state.commit(state.record);
     if (round === 1) initialResults = result.initialResults;
     const saved = checkpoint(job, result, round);
     const eligible = result.eligible && (!id || (id === result.build?.id && result.build.passed === true));

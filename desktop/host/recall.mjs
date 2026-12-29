@@ -144,18 +144,18 @@ function indexFor(db, space) {
   return data;
 }
 
-function usable(m) {
+export function usable(m) {
   const meta = JSON.parse(m.extra);
   return (
     !meta.private && !meta.imported && !meta.noMemory && !sensitive(m.body) && !sensitive(meta.filename || '')
   );
 }
-function content(m) {
+export function content(m) {
   const file = JSON.parse(m.extra).filename;
   return file ? m.body + '\n附件名 ' + file : m.body;
 }
 
-function prepareIndex(db, thread, before) {
+export function prepareIndex(db, thread, before) {
   const data = indexFor(db, thread.id);
   const tokenizer = defaultSearchTokenizer();
   const start = Math.max(thread.since, data.cursor);
@@ -172,7 +172,7 @@ function prepareIndex(db, thread, before) {
   let size = 0;
   for (const m of rows) {
     if (usable(m)) {
-      const value = content(m).slice(0, 9000);
+      const value = content(m);
       size += value.length;
       data.insert.run(
         m.n,

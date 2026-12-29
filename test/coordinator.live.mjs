@@ -6,7 +6,8 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { projectServices } from '../desktop/window/project-services.mjs';
 import { Assistant } from '../desktop/host/assistant.mjs';
-import { Worker } from '../desktop/host/zcode.mjs';
+import { Worker, runDirectory } from '../desktop/host/zcode.mjs';
+import { existsSync } from 'node:fs';
 import { Luna } from '../desktop/host/luna.mjs';
 import { verifiedFile } from '../desktop/host/files.mjs';
 if (!process.argv.includes('--live')) throw Error('Pass --live to use metered OpenAI calls');
@@ -151,9 +152,57 @@ try {
       'PASS fixture remote project via ZCode service contract, real approved CLI revision and syntax check, no remote write',
     );
   } else if (kind !== 'attachment') await app.act({ action: 'connect' });
+  if (kind === 'pause') {
+    await app.act({ action: 'settings', values: { review: true } });
+    await send(
+      '请只派一个 ZCode 任务，在 cli 的工作副本里生成两份文件。先写 pine.md，正文为「青松 163」。然后重新读取 pine.md 和 README.md，生成 summary.md，正文依次包含青松编号、组件全名和构建号。保留两份文件，交付即可。',
+    );
+    const j = filter('assignment').at(-1);
+    assert.equal(j?.payload.mode, 'produce');
+    await approve(j);
+    const first = join(runDirectory(dir, j.id), 'work', 'pine.md');
+    await until(
+      () => existsSync(first) || !['queued', 'running'].includes(app.db.job(j.id).state),
+      'first write',
+    );
+    const running = app.db.job(j.id);
+    assert.equal(running.state, 'running', running.note);
+    assert.match(await readFile(first, 'utf8'), /163/);
+    await app.act({ action: 'pause', id: j.id, rev: app.db.job(j.id).rev });
+    await finish();
+    const stopped = app.db.job(j.id);
+    assert.equal(stopped.state, 'paused');
+    assert.ok(stopped.payload.checkpoint?.files?.length, stopped.note);
+    const pine = stopped.payload.checkpoint.files.find(f => f.title === 'pine.md');
+    assert.match((await verifiedFile(pine)).toString(), /163/);
+    assert.equal(app.db.get('SELECT count(*) AS n FROM files WHERE job=?', j.id).n, 0);
+    assert.ok(!existsSync(first) && !existsSync(join(cli, 'pine.md')));
+    console.log(
+      'PASS actual mid-write pause preserving',
+      stopped.payload.checkpoint.files.length,
+      'unpublished drafts',
+    );
+    await app.close();
+    app = new Assistant(config);
+    const paused = app.db.job(j.id);
+    const id = await app.act({ action: 'continue', id: j.id, rev: paused.rev });
+    const next = app.db.job(id);
+    assert.equal(next.payload.previous, j.id);
+    await approve(next);
+    await finish();
+    const result = app.db.job(id);
+    assert.equal(result.state, 'done', result.note);
+    const files = app.db.all('SELECT * FROM files WHERE job=?', id);
+    assert.equal(files.length, 2);
+    const content = (await verifiedFile(files.find(x => x.title === 'summary.md'))).toString();
+    for (const term of ['青松', '163', '蓝鲸', '378']) assert.ok(content.includes(term));
+    assert.ok(!existsSync(join(cli, 'pine.md')) && !existsSync(join(cli, 'summary.md')));
+    console.log('PASS restart and approval resumed both files with independent review and no project writes');
+  }
   if (kind === 'reread') {
     await app.runtime.setMode('default');
     const run = worker.run.bind(worker);
+    let firstSession;
     const inputs = [];
     worker.run = async (...args) => {
       const [j, , , , repair] = args;
@@ -162,6 +211,19 @@ try {
       assert.equal(j.payload.verify, '');
       const result = await run(...args);
       assert.ok(result.workerReceipt.modelCalls > 0);
+      console.log(
+        'CLI execution',
+        result.use.continuation,
+        result.use.session,
+        result.use.calls,
+        result.use.tokens,
+      );
+      if (!repair) firstSession = result.use.session;
+      else {
+        assert.ok(firstSession);
+        assert.equal(result.use.session, firstSession);
+        assert.equal(result.use.continuation, 'resumed');
+      }
       assert.ok(result.sources.some(s => s.file === 'README.md' && s.hashVerified));
       assert.equal(result.files.length, 0);
       // Exercise rejection with one deliberate report error. No fabricated
@@ -448,7 +510,7 @@ try {
     assert.equal(asked.state, 'attention', asked.note);
     assert.match(asked.payload.question, /区域|投放|地区/);
     console.log('question', asked.payload.question);
-    if (attached) {
+    if (attached || kind === 'handoff') {
       await app.close();
       delete config.device.take;
       app = new Assistant(config);
@@ -468,6 +530,7 @@ try {
       assert.equal(offer.state, 'waiting');
       assert.equal(offer.payload.ref, asked.id);
       assert.equal(offer.payload.addition, goal);
+      assert.equal(offer.payload.freshSession, true);
       assert.equal(app.db.job(asked.id).state, 'attention');
       await app.act({ action: 'approve', id: offer.id, rev: offer.rev });
       id = app.db.job(asked.id).payload.successor;
@@ -482,6 +545,21 @@ try {
     assert.match(result.note, /378/);
     assert.match(result.note, /蓝鲸/);
     assert.equal(app.db.job(asked.id).state, 'archived');
+    if (kind === 'handoff') {
+      assert.ok(asked.payload.use?.session, 'the clarification must preserve the background conversation');
+      assert.equal(result.payload.use.continuation, 'resumed');
+      assert.equal(result.payload.use.session, asked.payload.use.session);
+      console.log(
+        'PASS same ZCode CLI session across restart and approved handoff',
+        result.payload.use.session,
+      );
+    }
+    if (kind === 'chat') {
+      assert.ok(asked.payload.use.session && result.payload.use.session);
+      assert.equal(result.payload.use.continuation, 'handoff');
+      assert.notEqual(result.payload.use.session, asked.payload.use.session);
+      console.log('PASS explicit transfer to a new CLI session with original requirements');
+    }
     if (attached) {
       assert.equal(app.db.job(asked.id).payload.inputAttachment, undefined);
       assert.equal(result.payload.inputAttachment, undefined);

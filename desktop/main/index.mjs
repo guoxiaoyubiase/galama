@@ -1,3 +1,4 @@
+import { nativeBrowser } from './native-browser.mjs';
 import {
   app,
   BaseWindow,
@@ -15,7 +16,16 @@ import { existsSync } from 'node:fs';
 import { lstat, writeFile, readFile } from 'node:fs/promises';
 import { join, dirname, basename, extname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { attachmentCache } from './attachments.mjs';
+import {
+  imageLimit,
+  photoName,
+  textFile,
+  fileLimit,
+  attachmentName,
+  documentName,
+  documentLimit,
+} from '../shared/attachments.mjs';
 import { poses } from '../shared/labels.mjs';
 import { startHost } from './host-client.mjs';
 import { webSurfaces } from './web-surfaces.mjs';
@@ -39,10 +49,16 @@ let autoOpen = process.argv.includes('--galama');
 const hosts = new Set(),
   visible = new Set(),
   drafts = new Map(),
-  attachments = new Map();
-// Unsent attachments and a bounded preview of recent sent ones stay in memory.
-const sentFiles = new Map();
+  attachments = attachmentCache();
+const sentFiles = attachments.sent;
 const windowHosts = new Map();
+const browser = nativeBrowser((id, show) => client?.call('browserVisibility', { id, show }).catch(() => {}));
+export function newBrowserTab(owner, tab, viewport, prepare) {
+  // A preview failure cannot disrupt the native guest.
+  try {
+    browser.opened(owner, tab, viewport, prepare);
+  } catch {}
+}
 let recover,
   failures = [];
 // Bootstrap a direct host-to-host port. Project contents never pass through
@@ -75,16 +91,30 @@ function authorized(event) {
   const url = event.senderFrame.url.split(/[?#]/)[0];
   if (url === hostEntry) return win;
 }
-const imageLimit = 5 * 1024 * 1024;
-function stage(space, file, meta) {
-  ensure(typeof space === 'string' && space.length === 36, '请重新打开对话。');
-  ensure(attachments.has(space) || attachments.size < 4, '有四个对话保留着附件，请先发送或移除其中一个。');
-  const info = { id: randomUUID(), name: file.name, ...meta };
-  attachments.set(space, { info, file });
+function stage(space, entries) {
+  const info = attachments.add(space, entries);
   refresh();
   return info;
 }
-function photo(space, bytes, name = '粘贴的图片.png') {
+const documentFile = (file, source) => ({
+  file,
+  meta: { chars: file.content.length, extracted: source && documentName.test(source) ? source : undefined },
+});
+function retainedEntry(stored) {
+  const file = { name: stored.title };
+  if (!stored.image) return documentFile({ ...file, content: stored.content });
+  file.image = stored.image;
+  const img = nativeImage.createFromDataURL(stored.image);
+  ensure(!img.isEmpty(), '这张图片已不可用。');
+  return {
+    file,
+    meta: {
+      ...img.getSize(),
+      thumbnail: img.resize({ width: Math.min(384, img.getSize().width) }).toDataURL(),
+    },
+  };
+}
+function photo(bytes, name) {
   ensure(
     bytes instanceof Uint8Array && bytes.byteLength > 8 && bytes.byteLength <= imageLimit,
     '请添加不超过 5 MiB 的 PNG 或 JPEG 图片。',
@@ -98,11 +128,10 @@ function photo(space, bytes, name = '粘贴的图片.png') {
   const thumbnail = image.resize({ width: Math.min(384, width), quality: 'best' }).toDataURL();
   const clean = image.toPNG();
   ensure(clean.length <= 12 * 1024 * 1024, '图片解码后过大，请选择较小的图片。');
-  return stage(
-    space,
-    { name, image: 'data:image/png;base64,' + clean.toString('base64') },
-    { thumbnail, width, height },
-  );
+  return {
+    file: { name, image: 'data:image/png;base64,' + clean.toString('base64') },
+    meta: { thumbnail, width, height },
+  };
 }
 const iconPath = join(resources, 'galama.ico');
 function show(win) {
@@ -151,7 +180,7 @@ function inform(space) {
 const device = {
   async pickFolder(startAt) {
     const selected = await dialog.showOpenDialog(owner(), {
-      title: '选择要交给小狐娘处理的项目',
+      title: startAt?.mode === 'register' ? '选择要添加到 ZCode 左侧的文件夹' : '选择要交给小狐娘处理的项目',
       properties: ['openDirectory'],
       defaultPath: typeof startAt === 'string' && /^[a-z]:[\\/]/i.test(startAt) ? startAt : undefined,
     });
@@ -159,18 +188,25 @@ const device = {
   },
   async attach(space) {
     const selected = await dialog.showOpenDialog(owner(), {
-      title: '添加图片、文本、表格源数据或代码',
-      properties: ['openFile'],
+      title: '添加图片、PDF、Office 文档、文本或代码',
+      properties: ['openFile', 'multiSelections'],
     });
     if (selected.canceled) return;
-    const path = selected.filePaths[0];
-    if (/\.(png|jpg|jpeg)$/i.test(path)) {
-      const info = await lstat(path);
-      ensure(info.isFile() && info.nlink === 1 && info.size <= imageLimit, '请添加不超过 5 MiB 的本地图片。');
-      return photo(space, await readFile(path), basename(path));
+    ensure(selected.filePaths.length <= fileLimit, '一条消息最多添加 6 份附件。');
+    const entries = [];
+    for (const path of selected.filePaths) {
+      const name = attachmentName(basename(path));
+      if (photoName.test(name)) {
+        ensure(!/^[\\/]{2}/.test(path), '请选择本地图片。');
+        const info = await lstat(path);
+        ensure(
+          info.isFile() && info.nlink === 1 && info.size <= imageLimit,
+          '请添加不超过 5 MiB 的本地图片。',
+        );
+        entries.push(photo(await readFile(path), name));
+      } else entries.push(documentFile(await client.call('selected', path), name));
     }
-    const f = await client.call('selected', selected.filePaths[0]);
-    return stage(space, f, { chars: f.content.length });
+    return stage(space, entries);
   },
   async openWeb(url) {
     await shell.openExternal(url);
@@ -214,6 +250,25 @@ async function command(input, win) {
     return active() ? frame : { hidden: true };
   }
   if (a === 'seen' && (!win.isFocused() || !visible.has(win.id))) return false;
+  if (a === 'sessions' && (input.op === 'answer' || input.op === 'nativeReview'))
+    ensure(
+      live(win) && visible.has(win.id) && win.isVisible() && !win.isMinimized() && win.isFocused(),
+      '请在当前小狐娘窗口核对请求。',
+    );
+  if (a === 'checkpoints' && ['reset', 'restore'].includes(input.op)) {
+    const result = await client.call('act', input);
+    browser.clear();
+    attachments.clear();
+    drafts.clear();
+    refresh();
+    return result;
+  }
+  if (a === 'dropAsset') {
+    const result = await client.call('act', input);
+    sentFiles.delete(input.id);
+    refresh();
+    return result;
+  }
   if (a === 'attach') return device.attach(input.space);
   if (a === 'draft') {
     ensure(typeof input.text === 'string' && input.text.length <= 7000, '草稿过长。');
@@ -229,45 +284,53 @@ async function command(input, win) {
     const uploads = input.mini
       ? []
       : [...sentFiles.values()].filter(i => i.space === result.space.id).map(i => i.meta);
+    const unique = new Map(uploads.map(u => [u.id, u]));
+    if (!input.mini)
+      for (const file of result.uploads || []) unique.set(file.id, { ...unique.get(file.id), ...file });
     return {
       ...result,
       draft: drafts.get(result.space.id) || '',
-      attachment: attachments.get(result.space.id)?.info,
-      uploads,
+      attachment: attachments.get(result.space.id),
+      uploads: [...unique.values()],
     };
+  }
+  if (a === 'recoverTurn') {
+    const { space } = input;
+    const { n, goal, reference, files } = await client.call('act', input);
+    ensure(!drafts.has(space) && !attachments.get(space), '输入框已有草稿，请先处理。');
+    const entries = files.map(f => {
+      if (f.saved) return retainedEntry(f);
+      const item = f.id
+        ? sentFiles.get(f.id)
+        : [...sentFiles.values()].find(x => x.meta.n === n && x.space === space);
+      ensure(
+        item && !item.meta.saved && item.space === space && item.meta.n === n && item.info.name === f.title,
+        '这组附件已经释放或移除，请重新添加。',
+      );
+      return { file: item.file, meta: item.info };
+    });
+    stage(space, entries);
+    drafts.set(space, goal);
+    deliver('draft', { space, text: goal });
+    return { reference, goal };
   }
   if (a === 'sentFile' || a === 'reuseFile') {
     const item = sentFiles.get(input.id);
-    ensure(item && item.space === input.space, '附件已从内存释放，请重新添加。');
-    if (a === 'reuseFile') return stage(item.space, item.file, item.info);
+    if (!item || item.meta.saved) {
+      const stored = await client.call('act', { ...input, action: 'sentFile' });
+      if (a === 'sentFile') return stored;
+      return stage(input.space, [retainedEntry(stored)]);
+    }
+    ensure(item.space === input.space, '附件不在当前对话。');
+    if (a === 'reuseFile') return stage(item.space, [{ file: item.file, meta: item.info }]);
     return { ...item.meta, image: item.file.image, content: item.file.content };
   }
   if (a === 'send') {
-    const cached = input.attachment && attachments.get(input.space);
-    if (input.attachment) ensure(cached?.info.id === input.attachment, '附件已过期，请重新添加。');
-    const { id: result, n } = await client.call('send', { input, file: cached?.file });
-    if (cached) {
-      // A second paste can stage the next attachment while this send is in flight.
-      if (attachments.get(input.space) === cached) attachments.delete(input.space);
-      const { id, ...info } = cached.info;
-      const file = cached.file;
-      const size = file.image ? Buffer.byteLength(file.image, 'ascii') : Buffer.byteLength(file.content);
-      const meta = {
-        id,
-        ts: Date.now(),
-        n,
-        title: info.name,
-        thumbnail: info.thumbnail,
-      };
-      sentFiles.set(id, { space: input.space, file, info, meta, size });
-      while (
-        sentFiles.size > 12 ||
-        [...sentFiles.values()].reduce((sum, f) => sum + f.size, 0) > 36 * 1024 * 1024
-      ) {
-        sentFiles.delete(sentFiles.keys().next().value);
-      }
-      refresh();
-    }
+    const { id: result } = await attachments
+      .send(input, file => client.call('send', { input, file }))
+      .finally(() => {
+        if (input.attachment) refresh();
+      });
     if (!drafts.get(input.space) || drafts.get(input.space).trim() === input.goal.trim()) {
       drafts.delete(input.space);
       for (const other of all())
@@ -275,11 +338,23 @@ async function command(input, win) {
     }
     return result;
   }
+  if (a === 'extractedText') return attachments.extracted(input.space, input.id);
   if (a === 'dropAttachment') {
-    if (input.id && input.id === attachments.get(input.space)?.info.id) {
-      attachments.delete(input.space);
-      refresh();
-    }
+    if (attachments.remove(input.space, input.id)) refresh();
+    return;
+  }
+  if (a === 'feedbackPage') {
+    await shell.openExternal('https://github.com/guoxiaoyubiase/galama/issues/new?template=bug-report.yml');
+    return;
+  }
+  if (a === 'diagnostics') {
+    const version = await readFile(join(resources, '..', 'Galama-build.json'), 'utf8')
+      .then(s => JSON.parse(s).version)
+      .catch(() => undefined);
+    const summary = await client.call('act', { action: 'diagnostics', space: input.space, version });
+    if (input.preview === undefined) return summary;
+    ensure(input.preview === summary, '任务状态已变化，重新打开反馈页即可预览最新摘要。');
+    clipboard.writeText(summary);
     return;
   }
   if (a === 'copy') {
@@ -297,6 +372,7 @@ function start() {
     init: { dir, legacy, resources, exe: process.execPath },
     methods: {
       web: surfaces.web,
+      nativeBrowser: browser.request,
       pickFolder: device.pickFolder,
       openFile: device.openFile,
       openWeb: device.openWeb,
@@ -313,6 +389,7 @@ function start() {
       if (client !== instance) return;
       client = null;
       surfaces.clear();
+      browser.clear();
       if (!quitting && !planned) {
         // Restore proactive follow-up even if the user is on another page.
         // Running work is marked interrupted by Store, never replayed.
@@ -374,7 +451,7 @@ ipcMain.on('galama:visible', (event, value) => {
   } else visible.delete(win.id);
   refresh();
 });
-for (const name of ['action', 'image']) {
+for (const name of ['action', 'files']) {
   ipcMain.handle('galama:' + name, async (event, input) => {
     try {
       const win = authorized(event);
@@ -384,13 +461,21 @@ for (const name of ['action', 'image']) {
         if (input.action === 'portrait') return { ok: true, value: await portrait(input.key) };
       }
       await start();
-      if (name === 'image') {
-        const label =
-          typeof input.name === 'string' &&
-          /^[^\\/:*?"<>|\x00-\x1f]{1,144}\.(png|jpeg|jpg)$/i.test(input.name)
-            ? input.name
-            : undefined;
-        return { ok: true, value: photo(input.space, input.bytes, label) };
+      if (name === 'files') {
+        ensure(Array.isArray(input.files) && input.files.length <= fileLimit, '一条消息最多添加 6 份附件。');
+        const entries = [];
+        for (const { name, bytes } of input.files) {
+          attachmentName(name);
+          if (photoName.test(name)) entries.push(photo(bytes, name));
+          else if (documentName.test(name)) {
+            ensure(
+              bytes instanceof Uint8Array && bytes.byteLength <= documentLimit,
+              '每份 PDF 或 Office 文档最多 5 MiB。',
+            );
+            entries.push(documentFile(await client.call('extract', { name, bytes }), name));
+          } else entries.push(documentFile(textFile(name, bytes)));
+        }
+        return { ok: true, value: stage(input.space, entries) };
       }
       return { ok: true, value: await command(input, win) };
     } catch (e) {

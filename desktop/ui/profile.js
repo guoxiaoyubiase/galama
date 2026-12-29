@@ -12,6 +12,8 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
     need = all.filter(needed),
     next = all.filter(scheduled).filter(j => j.state === 'scheduled');
   const typing = !!myTurns().length;
+  const paused = work.filter(j => j.livePaused || j.state === 'paused').length;
+  const active = work.length - paused;
   const status = $('status');
   const text = need.length
     ? need.length + ' 项待查看'
@@ -19,11 +21,13 @@ export function updateProfile(state, theme, activePose, poseUntil, myTurns) {
       ? '正在回复'
       : s.pause
         ? '后台暂停'
-        : work.length
-          ? work.length + ' 项进行中'
-          : next.length && s.proactive
-            ? '跟进 ' + next.length + ' 项'
-            : '';
+        : paused
+          ? (active ? active + ' 项进行中 · ' : '') + paused + ' 项已暂停'
+          : active
+            ? active + ' 项进行中'
+            : next.length && s.proactive
+              ? '跟进 ' + next.length + ' 项'
+              : '';
   status.className = need.length ? 'needs' : typing || work.length ? 'working' : '';
   status.replaceChildren(...(text ? [span('', 'dot'), span(text)] : []), svg('down'));
   const pose =

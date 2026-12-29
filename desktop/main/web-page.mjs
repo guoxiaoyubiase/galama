@@ -100,7 +100,8 @@ export async function openPublic(
     },
   });
   const web = view.webContents;
-  const size = { width: 1050, height: 780 };
+  // Responsive layout only. Keep the same isolated desktop browser and CSS pixel scale.
+  const size = request.mobile === true ? { width: 390, height: 844 } : { width: 1050, height: 780 };
   let owner,
     painted,
     pointer,

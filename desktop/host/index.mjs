@@ -1,12 +1,14 @@
-// ZCode's singleton Galama host. No Electron UI imports or ordinary chat APIs.
+// ZCode's singleton Galama host. Local session requests go through the Window Host.
 // This is the only owner of the assistant database, models, workers and timers.
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { refreshPending } from './sessions.mjs';
 import { channel } from '../shared/channel.mjs';
 import { windowServices } from './window-services.mjs';
 import { privateReplies } from './remote.mjs';
 import { webClient } from './web-client.mjs';
 import { Assistant } from './assistant.mjs';
+import { diagnostics } from './feedback.mjs';
 import { Luna } from './luna.mjs';
 import { Worker } from './zcode.mjs';
 import { Native } from './native.mjs';
@@ -19,6 +21,30 @@ const port = process.parentPort;
 if (!port) throw Error('ZCode host port is required');
 let agent, native, lease, pickController, pickTimer;
 const attachments = new Map();
+const liveTabs = new Map();
+function browserVisibility({ id, show }) {
+  if (!agent || agent.closed) return;
+  const old = liveTabs.get(id);
+  if (!show) {
+    if (old) {
+      old();
+      liveTabs.delete(id);
+      refresh();
+    }
+    return;
+  }
+  if (old) return;
+  const job = agent.db.job(id);
+  if (job.kind !== 'session' || job.state !== 'scheduled' || !job.payload.browser || !job.payload.command)
+    return;
+  const stop = agent.previews.open(job, new AbortController().signal, () =>
+    rpc.call('nativeBrowser', { op: 'frame', id }),
+  );
+  if (stop) {
+    liveTabs.set(id, stop);
+    refresh();
+  }
+}
 const windows = windowServices(privateReplies(() => agent));
 const browserContext = webClient((...args) => rpc.call(...args));
 function refresh() {
@@ -26,7 +52,7 @@ function refresh() {
   const db = agent.db;
   const busy = !!db.get("SELECT 1 FROM jobs WHERE state IN ('routing','checking','running') LIMIT 1");
   const waiting = !!db.get(
-    "SELECT 1 FROM jobs WHERE kind!='turn' AND state IN ('waiting','attention','interrupted') LIMIT 1",
+    "SELECT 1 FROM jobs WHERE kind!='turn' AND (state IN ('waiting','attention','interrupted') OR (kind='session' AND state='scheduled' AND json_extract(payload,'$.blocked')=1)) LIMIT 1",
   );
   const unread = !!db.get('SELECT 1 FROM unread LIMIT 1');
   rpc.event('update', { busy, unread: unread || waiting, mini: db.settings().mini });
@@ -55,7 +81,12 @@ async function start({ dir, legacy, resources, exe }) {
   const device = {
     native,
     browserContext,
+    nativeBrowser(op, id, params) {
+      if (op === 'close') browserVisibility({ id, show: false });
+      return rpc.call('nativeBrowser', { op, id, ...params });
+    },
     catalog: windows.catalog,
+    sessions: windows.sessions,
     skills: windows.skills,
     remoteSnapshot: windows.snapshot,
     browse: (...args) => browse(browserContext, ...args),
@@ -86,6 +117,7 @@ async function start({ dir, legacy, resources, exe }) {
 async function act(input) {
   const a = input.action;
   const { db } = agent;
+  if (a === 'checkpoints' && ['reset', 'restore'].includes(input.op)) cancelPick();
   if (a === 'snapshot')
     return {
       ...agent.snapshot(input.space, input.count, input.mini, input.cursor, input.fileCount, input.pastCount),
@@ -95,6 +127,7 @@ async function act(input) {
     db.pref('panelVisible', !!input.visible);
     return;
   }
+  if (a === 'diagnostics') return diagnostics(db, input.space, input.version);
   if (a === 'copy') {
     const message = db.get('SELECT body FROM messages WHERE space=? AND n=?', input.space, input.n);
     ensure(message, '找不到对应消息。');
@@ -145,19 +178,28 @@ async function act(input) {
 const rpc = channel(data => port.postMessage(data), {
   start,
   act,
+  browserVisibility,
   checkAutomation: () => native.check(),
   async send({ input, file }) {
     if (file) attachments.set(input.attachment, { space: input.space, file });
     try {
       const id = await agent.act(input);
-      return { id, n: agent.db.job(id).payload.n };
+      const n = agent.db.job(id).payload.n;
+      return {
+        id,
+        n,
+        saved: !!(file && agent.db.get('SELECT 1 FROM assets WHERE space=? AND n=?', input.space, n)),
+      };
     } finally {
       attachments.delete(input.attachment);
     }
   },
-  selected: path => selectedText(path),
+  selected: path => selectedText(path, native),
+  extract: ({ name, bytes }) => native.document(name, bytes),
   visibility(active) {
+    const returned = active && !agent.runtime.reading();
     agent.runtime.visibility(!!active, agent.db.pref('current'));
+    if (returned) refreshPending(agent);
     refresh();
   },
   async close() {

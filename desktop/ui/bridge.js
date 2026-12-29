@@ -13,9 +13,10 @@ function request(name, input) {
   });
 }
 export const bridge = {
+  market: () => pipe.port1.postMessage({ name: 'market' }),
   mini: input => pipe.port1.postMessage({ name: 'mini', input }),
   act: (action, args = {}) => request('action', { ...args, action }),
-  image: (space, bytes, name) => request('image', { space, bytes, name }),
+  files: (space, files) => request('files', { space, files }),
   onChange: fn => on('update', fn),
   onPick: fn => on('pick', fn),
   onDraft: fn => on('draft', fn),

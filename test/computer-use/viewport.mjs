@@ -31,7 +31,8 @@ app.whenReady().then(async () => {
   <details><summary>Show</summary>Opened.</details>
   <div style="height:60px; overflow:auto" id="scroller"><div style="height:120px"></div>
     <span id="nested">Nested</span></div>
-  <div class=gap></div><p><span id=below>Outside</span></p></main>`;
+  <div class=gap></div><p><span id=below>Outside</span></p>
+  <p id=inline>Return the <strong>floor</strong> of <em>x</em>.</p></main>`;
   try {
     await web.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html));
     const original = await state();
@@ -74,6 +75,10 @@ app.whenReady().then(async () => {
     assert.deepEqual(moved.slice(2), original.slice(2));
     assert.ok(await hit((await use(-2, 'Outside')).pointer, '#below'));
     assert.deepEqual(await state(), moved, 'locating visible text again must not move it');
+    const mixed = await use(-2, 'Return the floor of x');
+    assert.ok(await hit(mixed.pointer, '#inline'));
+    assert.equal((await state())[2], '');
+    assert.equal((await use(-2, 'OutsideReturn')).missing, true);
     console.log('PASS cursor hit testing, no focus, highlight or recenter, reveal only when offscreen');
   } catch (e) {
     console.error(e);

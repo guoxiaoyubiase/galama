@@ -19,15 +19,22 @@ async function capture(item) {
 export class Previews {
   #views = new Map();
   open(job, signal, frame) {
+    const native =
+      job.kind === 'session' && job.payload.browser && job.payload.command && job.state === 'scheduled';
     if (
       typeof frame !== 'function' ||
       !job.payload.approved ||
       signal.aborted ||
-      !['computer', 'browse'].includes(job.kind)
+      (!native && !['computer', 'browse'].includes(job.kind))
     )
       return;
     const { space, id, kind, payload } = job;
-    const ref = { space, id, token: randomUUID(), target: kind === 'browse' ? 'read' : payload.target };
+    const ref = {
+      space,
+      id,
+      token: randomUUID(),
+      target: native ? 'embedded' : kind === 'browse' ? 'read' : payload.target,
+    };
     const item = { ref, frame, signal };
     this.#views.set(ref.token, item);
     return () => {
@@ -39,7 +46,11 @@ export class Previews {
   current(space, control) {
     // An active controller, even while selecting, takes priority over readers.
     for (const { ref, signal } of this.#views.values()) {
-      if (ref.space === space && !signal.aborted && (control ? control.id === ref.id : ref.target === 'read'))
+      if (
+        ref.space === space &&
+        !signal.aborted &&
+        (control ? control.id === ref.id : ref.target === 'read' || ref.target === 'embedded')
+      )
         return ref;
     }
   }

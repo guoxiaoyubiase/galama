@@ -1,12 +1,23 @@
-# Galama 0.5.2 验收与复测
+# Galama 0.6.0 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-## 0.5.2 增量检查
+## 0.6.0 验收记录
 
-本次 147 项单元测试、4 项文档测试、9 项启动自检和 18 个二进制文件的静态导入检查通过。整包 ZIP 逐项校验通过。构建产物的 6 张形象 PNG 与侧栏图共 1,154,685 字节，原始素材共 12,083,439 字节。这里比较的是 PNG 文件大小，未测启动耗时或内存峰值。
+- 完整单元测试 223 项、文档检查 4 项、桌面启动自检 9 项、18 个二进制的目标导入检查和 ZIP 完整性校验均通过。实际运行 .NET Framework 3.5 和 4.x 测试，覆盖 Word、Excel、演示文稿提取和 WinForms 控件。PDF 另测空件、无效输入、页序和页数限制。旧版数据库升级先备份，再验证重启。构建中遇到一次 Windows 资源写入错误 110，现使用临时副本并限次重试。
+- 真实 `gpt-6-luna` 和 ZCode CLI 跑通 11 个独立场景，涵盖记忆、遗忘、否定意图、Excel 交付、后台并行响应、文件跟进、在副本修改 README 相关材料、复核及返工。该组使用 11 次管家请求，其他专项和 CLI 用量单独计。
+- 额外测试覆盖两项目合并交付、工作副本中途暂停、重开后复验草稿和原文件、相同任务的 CLI 会话接续、原生任务排队与分支、明确停止某一轮、从小狐娘回答一次普通选项题。原生任务只在空白测试配置创建。`--question-follow` 先从小狐娘发出一轮，在任务目录重复跟进并选择答案，再从 ZCode 左侧任务发起一轮，由小狐娘接手回答。核对两轮结果和未发送草稿。ZCode 有一个会话、两条输入和一次来自 Galama 的建任务请求。
+- 合成的同名 CSV 在重启后按各自标识回读。发送失败的任务可找回未清除的输入，移除其中一份后禁止按原组合重发。将三份现场生成的 DOCX、XLSX、PDF 在界面预览后交给模型，157 + 382 + 84 得到 623。原 PDF 和 Office 文件字节不进模型。图片重启回读曾在开发版实测，最终包没有重复上传图片。
+- 插件市场、项目启停与 MCP 单次批准在临时配置验证。内置浏览器打开本机临时页面，只有可信点击才会生成页面回执。等待第二步许可时，候选版的实时画面帧计数从 49 增至 126。最终整包验证主对话、活动和待处理的项目、操作和参数一致，收起原生面板保留输入，拒绝后测试站点未收到访问。隔离网页另测同站搜索、切换标签、滚动、引用、手机宽度、停止与无自动缩放。验证单个原生窗口时使用独立的 WinForms 测试应用。
+- 首次使用和带历史记录的界面在不同临时配置运行。检查有无密钥时的设置入口、模型用量、诊断摘要、资料栏和草稿。反馈测试只查看本机摘要，不创建公开问题。原生待办在重新显示主对话时刷新，点击前会重新读取本轮状态。测试覆盖重复读取合并，以及审批完成后旧按钮不再跳转。
+- 从单独解压的源码按锁文件安装依赖，重新跑完检查和单元测试。复用同一份校验过的 ZCode 基础包重新组装，主程序、应用归档和构建清单与本机测试包一致。
+- 一次连续运行在创建测试项目后等不到「关联项目」。测试改为等主视图、操作栏和宽布局右栏就绪，只有旧页面已卸载时才重新打开未提交的菜单。未增加任何写入重试。
+
+## 0.5.2 历史记录
+
+0.5.2 的 147 项单元测试、4 项文档测试、9 项启动自检和 18 个二进制文件的静态导入检查通过。整包 ZIP 逐项校验通过。构建产物的 6 张形象 PNG 与侧栏图共 1,154,685 字节，原始素材共 12,083,439 字节。这里比较的是 PNG 文件大小，未测启动耗时或内存峰值。
 
 6 组通过的在线整包测试在用量页共记录 33 次 `gpt-6-luna` 调用，覆盖原生窗口及浏览器的执行和停止、两项目并行读取与 Excel 交付、PET 回复、网页跳转和引用。每组核对 ZCode 项目会话与消息计数，均未新增。双项目组第一次运行在首次导航截图时超时，换全新配置按原参数复跑通过。模型专项和 CLI 本地接收器测试没有计入这 33 次。
 
@@ -70,11 +81,16 @@
 npm.cmd run check
 npm.cmd test
 python test/computer-use/documents.py -v
+node test/office.mjs
+node test/desktop.startup.mjs
+node test/interaction.mjs
 node test/computer-use/native.mjs
 node test/computer-use/selection.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.2-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.6.0-x64').Path
 node test/provider.mjs
+node test/zcode.accept.mjs --catalog --onboarding --register --feedback --portrait --wide --shortcut
+node test/zcode.accept.mjs --catalog --extensions --toggle --wide --shortcut
 node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --portrait --recovery --wide --shortcut
 & (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
 ```
@@ -95,9 +111,11 @@ node test/independent.live.mjs --live
 node test/turns.live.mjs --live
 node test/follow.live.mjs --live
 node test/memory.live.mjs --live
+node test/upkeep.live.mjs --live
+node test/conversation.live.mjs --live --text-assets
 node test/reference.live.mjs --live
 node test/coordinator.live.mjs --live --case=all
-foreach ($scenario in 'attachment','verdict','remote','handoff','cross','reports','reread') {
+foreach ($scenario in 'pause','attachment','verdict','remote','handoff','cross','reports','reread') {
     node test/coordinator.live.mjs --live "--case=$scenario"
     if ($LASTEXITCODE) { throw "Failed $scenario" }
 }
@@ -110,12 +128,19 @@ node test/zcode.accept.mjs --live --duplex --stream-stop --policy
 node test/zcode.accept.mjs --live --interact --policy --wide --shortcut
 node test/zcode.accept.mjs --live --chief --policy --catalog --wide --shortcut --reopen --pet --recovery
 node test/zcode.accept.mjs --live --skills --catalog --wide --shortcut
-node test/zcode.accept.mjs --live --image
+node test/zcode.accept.mjs --live --catalog --sessions --session-flow --connect-model --onboarding --feedback --wide --shortcut
+node test/zcode.accept.mjs --live --catalog --sessions --native-question --question-follow --wide --shortcut
+node test/zcode.accept.mjs --live --catalog --extensions --mcp --wide --shortcut
+node test/zcode.accept.mjs --live --office --pdf --wide --shortcut
+node test/zcode.accept.mjs --live --multi --wide --shortcut
+node test/zcode.accept.mjs --live --catalog --extensions --embedded --wide --shortcut
 node test/zcode.accept.mjs --live --browse
 node test/zcode.accept.mjs --live --work --shortcut --wide
 ```
 
 用独立的 Electron 44 可执行程序运行 `electron.exe test/computer-use/viewport.mjs` 可在本地检查指针位置、选区、滚动和嵌套滚动框。加 `--force-device-scale-factor=1.5` 等参数可复测不同缩放比例。已在 100%、125%、150%、200% 下跑通。默认的桌面验收保持原画幅，使用 `--stream-stop` 时单独测试双击、放大按钮、收起和重连。
+
+`--embedded` 需要在临时 ZCode 窗口逐次核对工具请求，确认目标是脚本输出的本机地址，且只操作全新的内置浏览器标签。请不要切换成自动批准。脚本比较三个入口的内容，在小狐娘内展开一次原生授权选项并收起，检查草稿仍在，随后等你逐次决定。打开网页后核对视频、可信点击次数、随机页码和任务结果。加上 `--decline` 可以只验证拒绝第一次请求并检查网页未打开。`--mcp` 会在临时配置允许一次专用测试工具。图片测试 `--image` 和 `conversation.live.mjs --live --assets` 需要明确同意将对应测试图片交给模型，未列入常规在线命令。
 
 运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 

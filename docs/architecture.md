@@ -14,9 +14,10 @@ ZCode Desktop
    ├─ Galama 服务 ── BunnyService、事项、记忆、审批、计时与 SQLite
    │      ├─ 管家模型 → 规划、追问、汇总和独立复核
    │      ├─ 任务队列 → ZCode CLI → 工作副本、检查、交付
+   │      ├─ 临时文件读取 → PDF 文字线程或 .NET Office 读取器
    │      └─ 文字操作 → MiniSkydive 文字双工 → UI Automation 或隔离网页
    │            ↕ 专用 MessagePort
-   └─ ZCode Window Host ── 已连接项目、启用的技能、本人私聊
+   └─ ZCode Window Host ── 侧栏项目、任务、模型、插件、技能及本人私聊
 ```
 
 ## 为什么运行时共用一层，还要单独保留一个服务进程
@@ -26,6 +27,15 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 [主进程](../desktop/main/index.mjs)只处理需要 Electron 的操作，负责连接后台、临时草稿和图片、系统文件对话框、通知及网页实例。后台异常退出时限次重启。运行中工作标为中断，等待用户处理。不会自动重放已付费请求。关闭整个 ZCode 后停止跟进。
 
 [窗口侧适配](../desktop/window/index.mjs)复用 ZCode 的项目、远端文件、技能和已有机器人服务。主进程建立通道后，项目服务直接与 Galama Host 交换数据。界面不能用这个通道调用任意 ZCode 服务。工作模型由同包的 [ZCode CLI](../desktop/host/zcode.mjs)执行，使用独立的短期配置、日志和目录。没有往普通 ZCode 会话发送规划文本的路径。
+
+## 主对话和左侧任务
+
+- 通常由管家模型和单独的 CLI 进程处理请求。只有明确操作左侧项目或选择内置浏览器、原生工具时，才使用[原生任务适配](../desktop/window/sessions.mjs)。[自然语言路由](../desktop/host/session-request.mjs)把用户本次指令转成待核对的目标和内容。项目目录、任务列表和原对话正文留在本机匹配，重名或指代不清时提供选择。
+- [任务跟进](../desktop/host/sessions.mjs)绑定窗口、来源、原任务和本轮命令。排队、分支、归档、项目变更、发消息和中断均重新校验。结束跟进不向 ZCode 发送停止指令。跨重启仅凭对应回执重新观察，不能用最近一条消息代替结果。状态未知时提示核对，避免重复执行。原任务已有人跟进时按当前对话、任务来源和回合回到对应卡片。
+- [原任务交互](../desktop/window/interactions.mjs)将会话、来源命令、回合、工具调用、请求内容和模式绑定到一次选择，轮询只传请求摘要和类型。本机用户可在任务卡上回答选择题、允许一次或拒绝。卡片在展示与提交时分别读取当前请求，同时提交会被拦截。一次性操作要求工具参数与请求完全一致，不能附带权限规则、输入改写或模式切换。
+- [原生选项](../desktop/renderer/review.js)直接挂载在小狐娘所在的 ZCode 主视图中。预加载层只把本机任务引用交给受信任的顶层页面。项目授权、模式选择、计划和插件确认沿用 ZCode 的实时状态、交互控件和确认流程。窗口服务与原生面板共用[请求匹配函数](../desktop/window/pending.mjs)。无行号的表单必须有可唯一匹配的工具调用或同一次本机执行，核对后只开放原生控件。模型、私聊和 PET 不能代替用户回答。系统提权与网页登录由各自界面处理。
+- [插件](../desktop/window/extensions.mjs)依项目枚举，变更前核对来源、版本与当前状态，调用已有的项目级开关再回读。MCP 交给原生工具和审批流程。
+- [模型登记](../desktop/window/provider.mjs)通过 ZCode 自己的提供商事务添加模型，已有同名配置会停止新增。密钥只在调用时从运行环境读取，登记操作另行确认。
 
 ## 工作副本的读写
 
@@ -42,6 +52,7 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 | [main](../desktop/main) | `out/main/galama.mjs` | 生命周期、IPC 和设备界面 |
 | [诊断](../desktop/main/diagnostics.mjs) | `out/main/galama-check.mjs` | 仅在 `--win7-check` 下离线检查 |
 | [host](../desktop/host) | `out/host/galama.mjs` | 唯一的管家运行时，管理数据库、模型、后台任务与本机执行 |
+| [PDF](../desktop/host/galama-pdf.mjs) | `out/host/galama-pdf.mjs` | 按需启动的独立线程，提取选定 PDF 的文字层 |
 | [window](../desktop/window) | `out/host/galama-window.mjs` | ZCode Window Host 内的服务适配 |
 | [shared](../desktop/shared) | `out/galama/shared-*.mjs` 等构建产物 | 数据协议、标签和参数校验 |
 
@@ -51,13 +62,14 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 
 ## 移植了哪些 Bunny 代码
 
-基准为 [MiniMax Code 0.8.5 的 local-runtime-v2](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service)。[清单](../desktop/vendor/minimax/core/sources.json)记录 20 个上游 TypeScript 文件的原路径和 SHA-256。[生成脚本](../scripts/core.mjs)校验源码并提取实际执行的类和函数。保留原件和 MIT 许可，生成结果可以逐字对比。
+基准为 [MiniMax Code 0.8.5 的 local-runtime-v2](https://github.com/MiniMax-AI/minimax-code/tree/83d6ef829e74471eef2ab0adfac9fad361c71967/packages/local-runtime-v2/src/service)。[清单](../desktop/vendor/minimax/core/sources.json)记录 30 个上游 TypeScript 文件的原路径和 SHA-256。[生成脚本](../scripts/core.mjs)校验源码并提取实际执行的类和函数。保留原件和 MIT 许可，生成结果可以逐字对比。
 
 | 能力 | 直接采用的上游实现 | Galama 负责的部分 |
 | --- | --- | --- |
 | 主对话与权限 | `BunnyService` 的会话串行化、视图、授权、模型搭配与任务模型选择 | [运行时适配](../desktop/host/runtime.mjs)提供主对话、偏好与模型配置。清空上下文只建立本地历史分界 |
 | 事项与排队 | `BunnyWorklineService`、`AssignmentQueue` | [事项](../desktop/host/worklines.mjs)和[队列](../desktop/host/queue.mjs)适配 SQLite、目录互斥和机器并发上限。附件由宿主按 ID 校验 |
 | 进度与上下文 | `activityFromMessage`、`renderTaskDelta`、`renderContextDelta`、简报摘录、表情校验 | [进度](../desktop/host/activity.mjs)读取本轮 CLI 的执行记录。[变化摘要](../desktop/host/state.mjs)随成功回复提交 |
+| 对话工具 | 历史搜索、原文分段读取、附件 ID、首用提示、记忆整理触发、反馈时间窗口和状态分类 | [对话](../desktop/host/conversation.mjs)、[原件](../desktop/host/assets.mjs)、[整理](../desktop/host/upkeep.mjs)和[诊断](../desktop/host/feedback.mjs)负责范围、额度和持久化 |
 | 长期记忆 | [对话搜索片段](../desktop/vendor/minimax/recall-core.ts)、[工作状态片段](../desktop/vendor/minimax/memory-ledger.ts) | [本地召回](../desktop/host/recall.mjs)按对话和事项检索。[记忆](../desktop/host/memory.mjs)核对原话、纠错、过期和遗忘 |
 | 复核与返工 | [完成条件](../desktop/vendor/minimax/done-checks.ts)、[复核级别](../desktop/vendor/minimax/review-tier.ts)、判定状态迁移、判定门槛和重试预算 | [判定](../desktop/host/verdict.mjs)绑定执行轮次和证据。[返工](../desktop/host/rework.mjs)回读原文、保留失败诊断并执行复验 |
 | 定时工作 | 事项标签、计划转换、Cron 规则校验和次数上限 | [本机调度](../desktop/host/schedule.mjs)使用 Croner 计算下一次时刻。[跟进](../desktop/host/follow.mjs)管理提醒、计划及文件变化 |
@@ -78,6 +90,8 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 
 静止网页恢复绘制时，Electron 有时只发出空帧。此时从同一隔离视口读取首帧。导航、关闭或空闲停用会使旧请求失效。页内查找按文字所在的矩形逐层滚动局部区域并回查命中，无需选中文字。没有新的像素变化时也能单独更新指针位置。
 
+[内置浏览器实况](../desktop/main/native-browser.mjs)与隔离网页走不同路径。选定项目并确认后，原生 Browser Use 任务按 ZCode 自己的权限运行。主进程只接收同一窗口、同一新任务创建的本机标签，核对网址和导航变化，采集当前视口。不会遍历或接管个人浏览器标签。画面只在本机短时显示。原生工具自身用到的页面数据由 ZCode 交给任务模型处理。
+
 ## 启动、调度和数据生命周期
 
 - 构建时生成 44 像素侧栏图及六张高 372 像素的透明图，原图留在源码中。页面先绑定交互和更新事件，按需读取形象。首次状态读取失败会自动重试一次，再失败提供手动重新连接。重连不重发消息。
@@ -96,8 +110,10 @@ ZCode 4.0 复用主窗口，Window Host 的生命周期随窗口变化。小狐�
 
 ## 数据和运行限制
 
-- [存储](../desktop/host/store.mjs)使用 SQLite WAL。从旧格式升级前会创建数据库快照。0.4.x 和 0.5.2 共用格式 3。未发送草稿、图片预览留在进程内，重新启动后不能用它们恢复附件。文本附件可能随任务保存在本机。
+- [存储](../desktop/host/store.mjs)使用 SQLite WAL。从旧格式升级前会创建数据库快照。0.6.0 升级到格式 4，手动[备份和恢复](../desktop/host/checkpoints.mjs)保留对话数据与经核对的交付内容，不回滚用量，不重放已批准请求。未发送草稿只在进程内保存。
+- [附件暂存](../desktop/main/attachments.mjs)按消息和单个文件分别编号，移除一项不会混淆同名文件。Office 读取器使用 [WindowsBase](../desktop/native/Office.cs) 解析正文。PDF 读取器限时、限制堆内存、逐页读取，接收文件字节和空环境。模型只能收到提取后的文本。用户另行开启保留附件后，可凭当前对话、事项和具体标识再次读取发送的内容。普通任务需要的文本可能随任务保留。
+- [后台接续](../desktop/host/continuity.mjs)只保留已成功完成、符合记忆偏好和作用域要求的单任务 CLI 数据库，压缩副本总预算 64 MiB。续发时检查同一工作区、任务模型、执行方式和文件基线。暂停的文件工作还会比对尚未发布的草稿和原文件。记忆关闭、重置、输入变化或权限范围变化时不会默默恢复旧会话。
 - [文件适配](../desktop/host/files.mjs)过滤链接、隐藏目录、常见凭证名和生成物。模型使用本地文本副本，写回需比对原件基线、备份与回读。工作副本、Node 权限和模板化编译无法提供完整的系统级隔离。
 - [远程项目](../desktop/window/project-services.mjs)只从 ZCode 已在线的文件服务取快照。交付留在本机。远程主机上不会自动安装组件、重连、构建或写回。
 - [私聊接入](../desktop/window/direct.mjs)依赖 ZCode 已有的机器人身份校验。用户须在电脑上启动和确认配对。可选的[结果回传](../desktop/host/remote.mjs)限定原发起者、新请求和有效连接，不能在私聊批准本机操作。
-- [电脑操作](../desktop/host/computer.mjs)限于用户明确选定的窗口及允许的动作。浏览器使用独立、无登录状态的页面。没有语音、系统悬浮窗、RDP 接管或任意鼠标键盘操作。
+- [电脑操作](../desktop/host/computer.mjs)限于用户明确选定的窗口及允许的动作。隔离网页不共享个人登录状态。原生浏览器任务的数据和权限由 ZCode 管理。没有语音、系统悬浮窗、RDP 接管或任意鼠标键盘操作。

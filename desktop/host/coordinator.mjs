@@ -80,12 +80,12 @@ export function pauseWork(engine, job) {
     job.kind === 'assignment' && ['blocked', 'queued', 'running', 'checking'].includes(job.state),
     '此项当前不能暂停。',
   );
-  engine.inflight.get(job.id)?.abort();
   engine.db.change(
     job,
     'paused',
-    job.payload.checkpoint ? '已保留上一轮交付，继续时重新复核。' : '已暂停，继续时从本次任务说明重新开始。',
+    job.payload.checkpoint ? '已保留上一轮草稿，继续时重新复核。' : '已暂停，继续时按原要求重新核对。',
   );
+  engine.inflight.get(job.id)?.abort();
 }
 export const canHandoff = j =>
   j?.kind === 'assignment' &&
@@ -100,7 +100,7 @@ export const canHandoff = j =>
     'interrupted',
     'failed',
   ].includes(j.state);
-export function repeatAssignment(engine, job, addition = '', confirmedHandoff) {
+export function repeatAssignment(engine, job, addition = '', { confirmedHandoff, fresh = false } = {}) {
   // Only the in-process confirmation for the exact offered scope may combine
   // the handoff and approval. Toolbar requests and retries require a new card.
   if (confirmedHandoff) {
@@ -118,6 +118,7 @@ export function repeatAssignment(engine, job, addition = '', confirmedHandoff) {
     );
   }
   const db = engine.db;
+  ensure(job.state !== 'paused' || !engine.inflight.has(job.id), '正在保存暂停前的工作，请稍后继续。');
   const p = { ...job.payload };
   ensure(connected(db, job.space, p.root, p.line), '任务所属项目已断开。');
   if (p.checkpoint?.files?.length || db.get('SELECT id FROM files WHERE job=?', job.id)) {
@@ -156,6 +157,7 @@ export function repeatAssignment(engine, job, addition = '', confirmedHandoff) {
     p.original = (p.original || job.payload.prompt) + note;
   }
   p.predecessor = job.id;
+  p.freshSession = confirmedHandoff ? confirmedHandoff.payload.freshSession === true : fresh;
   p.needsApproval = true;
   p.approval =
     '继续这项工作需要重新确认。\n' +

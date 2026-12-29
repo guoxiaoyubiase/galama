@@ -7,7 +7,7 @@ export const unquoted = s =>
 export function affirmative(mask, index) {
   return (
     !!mask[index]?.trim() &&
-    !/(?:不要|不允许|不用|无需|不必|别|禁止|不能|不可|不准|do not|don't|never|without)[^，。；、,;\n]{0,32}$/iu.test(
+    !/(?:不要|不允许|不用|无需|不必|(?<![分识区个])别|禁止|不能|不可|不准|do not|don't|never|without)[^，。；、,;\n]{0,32}$/iu.test(
       mask.slice(0, index),
     )
   );

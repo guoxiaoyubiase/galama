@@ -154,9 +154,13 @@ test('interrupted and paused continuations preserve a precise previous-file refe
   });
   await app.act({ action: 'pause', id: draft.id, rev: draft.rev });
   const old = db.job(draft.id);
+  app.inflight.set(draft.id, new AbortController());
+  await assert.rejects(app.act({ action: 'continue', id: old.id, rev: old.rev }), /正在保存/);
+  app.inflight.delete(draft.id);
   const id = await app.act({ action: 'continue', id: old.id, rev: old.rev });
   assert.equal(db.job(id).state, 'waiting');
   assert.equal(db.job(id).payload.previousFile, 'specific');
+  assert.equal(db.job(id).payload.freshSession, false);
   assert.equal(db.job(old.id).state, 'stopped');
   assert.equal(db.job(id).payload.approved, undefined);
   await assert.rejects(() => app.act({ action: 'approve', id, rev: 0 }), /变化/);

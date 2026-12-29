@@ -1,4 +1,4 @@
-// Match ZCode's layer boundaries. The three entry points use ESM, sharing only
+// Match ZCode's layer boundaries. The entry points use ESM, sharing only
 // pure code. Nothing from Electron or SQLite is bundled in the UI inlay.
 import { build } from 'esbuild';
 import { relative } from 'node:path';
@@ -12,11 +12,14 @@ const result = await build({
     'main/galama': 'desktop/main/index.mjs',
     'main/galama-check': 'desktop/main/diagnostics.mjs',
     'host/galama': 'desktop/host/index.mjs',
+    'host/galama-pdf': 'desktop/host/galama-pdf.mjs',
     'host/galama-window': 'desktop/window/index.mjs',
   },
   define: {
     'import.meta.galamaControl': JSON.stringify(
-      readFileSync('desktop/native/Control.cs', 'utf8').replaceAll('\r\n', '\n'),
+      ['Control.cs', 'Office.cs']
+        .map(file => readFileSync('desktop/native/' + file, 'utf8').replaceAll('\r\n', '\n'))
+        .join('\n'),
     ),
     'import.meta.galamaLauncher': JSON.stringify(hash || 'unbuilt'),
     'import.meta.galamaCli': JSON.stringify(cli || 'unbuilt'),
@@ -36,7 +39,9 @@ const result = await build({
 });
 for (const f of result.outputFiles) {
   const name = relative(process.cwd(), f.path).replaceAll('\\', '/');
-  if (!/^out\/(main\/galama(?:-check)?|host\/galama(?:-window)?|galama\/shared-[A-Z0-9]+)\.mjs$/.test(name))
+  if (
+    !/^out\/(main\/galama(?:-check)?|host\/galama(?:-window|-pdf)?|galama\/shared-[A-Z0-9]+)\.mjs$/.test(name)
+  )
     throw Error('Unexpected module name');
   process.stdout.write(name + ' ' + Buffer.from(f.contents).toString('base64') + '\n');
 }

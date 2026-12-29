@@ -20,6 +20,8 @@ internal sealed class ControlTarget
     private readonly int window;
     private readonly string windowTitle, name, identifier, framework, app;
     private readonly string previous;
+    private readonly string namedKind;
+    private readonly double scrollFrom;
     private readonly Stopwatch age = Stopwatch.StartNew();
     private bool used;
     public readonly string Kind;
@@ -54,8 +56,10 @@ internal sealed class ControlTarget
         return result;
     }
 
-    public ControlTarget(AutomationElement item)
+    public ControlTarget(AutomationElement item) : this(item,null) {}
+    public ControlTarget(AutomationElement item, string requested)
     {
+        namedKind=requested;
         Require(item != null);
         element = item;
         AutomationElement.AutomationElementInformation c = item.Current;
@@ -78,7 +82,16 @@ internal sealed class ControlTarget
         name = c.Name;
         Require(!String.IsNullOrEmpty(name) && name.Length <= 80 && runtime != null && runtime.Length > 0);
         Require(!Regex.IsMatch(String.Join(" ", new string[] { app, windowTitle, name, identifier }), Sensitive, Options));
-        if (c.ControlType == ControlType.Edit)
+        if (requested=="scrollTop" || requested=="scrollBottom")
+        {
+            Require(c.ControlType==ControlType.List || c.ControlType==ControlType.Tree || c.ControlType==ControlType.Pane);
+            ScrollPattern scroll=(ScrollPattern)item.GetCurrentPattern(ScrollPattern.Pattern);
+            scrollFrom=scroll.Current.VerticalScrollPercent;
+            Require(scroll.Current.VerticallyScrollable && scrollFrom>=0 && scrollFrom<=100 &&
+                (requested=="scrollTop" ? scrollFrom>0.5 : scrollFrom<99.5));
+            Kind=requested;
+        }
+        else if (c.ControlType == ControlType.Edit)
         {
             ValuePattern field = (ValuePattern)item.GetCurrentPattern(ValuePattern.Pattern);
             Require(!field.Current.IsReadOnly);
@@ -96,9 +109,23 @@ internal sealed class ControlTarget
             Require(state != ToggleState.Indeterminate);
             Kind = state == ToggleState.On ? "uncheck" : "check";
         }
+        else if (c.ControlType == ControlType.TreeItem && (requested=="openNode" || requested=="closeNode"))
+        {
+            ExpandCollapsePattern tree = (ExpandCollapsePattern)item.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+            ExpandCollapseState expected = requested=="openNode" ? ExpandCollapseState.Collapsed : ExpandCollapseState.Expanded;
+            Require(tree.Current.ExpandCollapseState==expected);
+            Kind=requested;
+        }
+        else if (c.ControlType == ControlType.ListItem && requested=="item")
+        {
+            SelectionItemPattern entry=(SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern);
+            Require(!entry.Current.IsSelected);
+            Kind="item";
+        }
         else if (c.ControlType == ControlType.TabItem || c.ControlType == ControlType.RadioButton)
         {
-            Require(Regex.IsMatch(name, c.ControlType == ControlType.TabItem ? Tabs : Radios, Options));
+            Require((c.ControlType==ControlType.TabItem && requested=="tab") ||
+                Regex.IsMatch(name, c.ControlType == ControlType.TabItem ? Tabs : Radios, Options));
             SelectionItemPattern tab = (SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern);
             Require(!tab.Current.IsSelected);
             Kind = c.ControlType == ControlType.TabItem ? "tab" : "select";
@@ -112,6 +139,7 @@ internal sealed class ControlTarget
     }
 
     internal string Label { get { return name; } }
+    internal string OptionKey { get { return Kind=="scrollTop" || Kind=="scrollBottom" ? Kind+":"+name : name; } }
     internal bool Empty { get { return String.IsNullOrEmpty(previous); } }
     internal int Host { get { return window; } }
     internal System.Windows.Rect Bounds { get { return element.Current.BoundingRectangle; } }
@@ -134,7 +162,7 @@ internal sealed class ControlTarget
     {
         Require(!used && age.ElapsedMilliseconds < 120000 && kind == Kind);
         used = true;
-        ControlTarget current = new ControlTarget(element);
+        ControlTarget current = new ControlTarget(element,namedKind);
         Require(current.Kind == Kind && current.process == process && current.started == started &&
             current.window == window && current.windowTitle == windowTitle && current.name == name &&
             current.identifier == identifier && current.framework == framework && current.app == app &&
@@ -148,6 +176,18 @@ internal sealed class ControlTarget
             field.SetValue(body.Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Require(!element.Current.IsPassword && field.Current.Value.Replace("\r\n", "\n") == body);
         }
+        else if (kind=="scrollTop" || kind=="scrollBottom")
+        {
+            Require(body==name && current.scrollFrom==scrollFrom);
+            ScrollPattern scroll=(ScrollPattern)element.GetCurrentPattern(ScrollPattern.Pattern);
+            double to=kind=="scrollTop"?0:100;
+            scroll.SetScrollPercent(ScrollPattern.NoScroll,to);
+            for(int i=0;i<10;i++) {
+                if (Math.Abs(scroll.Current.VerticalScrollPercent-to)<=0.5) return;
+                Thread.Sleep(50);
+            }
+            throw new InvalidOperationException();
+        }
         else if (kind == "check" || kind == "uncheck")
         {
             Require(body == name);
@@ -158,7 +198,16 @@ internal sealed class ControlTarget
             for (int i=0; i<10 && check.Current.ToggleState != expected; i++) Thread.Sleep(40);
             Require(check.Current.ToggleState == expected);
         }
-        else if (kind == "tab" || kind == "select")
+        else if (kind=="openNode" || kind=="closeNode")
+        {
+            Require(body==name);
+            ExpandCollapsePattern tree=(ExpandCollapsePattern)element.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+            ExpandCollapseState after = kind=="openNode" ? ExpandCollapseState.Expanded : ExpandCollapseState.Collapsed;
+            if(kind=="openNode")tree.Expand();else tree.Collapse();
+            for(int i=0;i<10 && tree.Current.ExpandCollapseState!=after;i++)Thread.Sleep(40);
+            Require(tree.Current.ExpandCollapseState==after);
+        }
+        else if (kind == "tab" || kind == "select" || kind=="item")
         {
             Require(body == name);
             SelectionItemPattern tab = (SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern);
@@ -189,6 +238,17 @@ internal sealed class WindowTarget
     private readonly List<ControlTarget> options = new List<ControlTarget>();
     private readonly Dictionary<string,bool> used = new Dictionary<string,bool>();
     private readonly Dictionary<ControlTarget,string> written = new Dictionary<ControlTarget,string>();
+    private readonly Dictionary<string,bool> named=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
+    private readonly StringBuilder visibleText=new StringBuilder();
+    internal bool ReadText;
+    internal void ClearTargets() { named.Clear(); }
+    internal void AllowTarget(string kind, string label)
+    {
+        Require((kind=="tab" || kind=="item" || kind=="openNode" || kind=="closeNode" || kind=="scrollTop" || kind=="scrollBottom") &&
+            label.Length>0 && label.Length<=80 && named.Count<12 &&
+            !Regex.IsMatch(label,Protected+"|"+ControlTarget.Sensitive+@"|[\x00-\x1f]",Options));
+        named[kind+":"+label]=true;
+    }
     private bool ready;
     private int scanned;
     private string fingerprint;
@@ -279,22 +339,62 @@ internal sealed class WindowTarget
                 c.ControlType == ControlType.ToolBar || c.ControlType == ControlType.TitleBar) continue;
             if (c.ControlType == ControlType.Text || c.ControlType == ControlType.StatusBar)
             {
-                // Compare the local status without disclosing its contents.
+                // By default only compare a local fingerprint. A separate
+                // opt-in includes visible static labels, never edit values.
                 state.Append(c.Name.GetHashCode()).Append(';');
+                if (ReadText && c.Name.Trim().Length>0 && c.Name.Length<=420 &&
+                    visibleText.Length+c.Name.Length<1800 &&
+                    !Regex.IsMatch(c.Name,Protected+"|"+ControlTarget.Sensitive,Options))
+                    visibleText.AppendLine(c.Name.Trim());
                 continue;
             }
-            if (c.ControlType == ControlType.TabItem) Inspect(el, depth+1);
+            if (c.ControlType == ControlType.TabItem || c.ControlType==ControlType.TreeItem) Inspect(el, depth+1);
+            if(c.ControlType==ControlType.List || c.ControlType==ControlType.Pane || c.ControlType==ControlType.Tree)
+            {
+                foreach (string direction in new string[]{"scrollTop","scrollBottom"})
+                {
+                    if(!named.ContainsKey(direction+":"+c.Name)) continue;
+                    Require(!Regex.IsMatch(c.Name+" "+c.AutomationId, Protected+"|"+ControlTarget.Sensitive, Options));
+                    ControlTarget region;
+                    try { region=new ControlTarget(el,direction); }
+                    catch(InvalidOperationException) { continue; }
+                    Require(region.Host==handle && options.Count<24);
+                    state.Append(region.Kind).Append(region.Label).Append(';');
+                    options.Add(region);
+                }
+            }
+            string grant=null;
+            if(c.ControlType==ControlType.TabItem && named.ContainsKey("tab:"+c.Name))grant="tab";
+            if(c.ControlType==ControlType.ListItem || c.ControlType==ControlType.TreeItem)
+            {
+                if(c.ControlType==ControlType.ListItem && named.ContainsKey("item:"+c.Name))grant="item";
+                if(c.ControlType==ControlType.TreeItem)
+                {
+                    object pattern;
+                    if(!el.TryGetCurrentPattern(ExpandCollapsePattern.Pattern,out pattern))continue;
+                    string action=((ExpandCollapsePattern)pattern).Current.ExpandCollapseState==ExpandCollapseState.Collapsed?"openNode":"closeNode";
+                    if(named.ContainsKey(action+":"+c.Name))grant=action;
+                }
+                if(grant==null)continue;
+            }
             if (c.ControlType != ControlType.Edit && c.ControlType != ControlType.Button &&
                 c.ControlType != ControlType.TabItem && c.ControlType != ControlType.RadioButton &&
-                c.ControlType != ControlType.CheckBox)
+                c.ControlType != ControlType.CheckBox && grant==null)
             {
                 Inspect(el, depth+1);
                 continue;
             }
             Require(!Regex.IsMatch(c.Name+" "+c.AutomationId, Protected+"|"+ControlTarget.Sensitive, Options));
+            if(ReadText && (grant=="item" || grant=="tab") && visibleText.Length<1700)
+            {
+                object selection;
+                if(el.TryGetCurrentPattern(SelectionItemPattern.Pattern,out selection) &&
+                    ((SelectionItemPattern)selection).Current.IsSelected)
+                    visibleText.Append(grant=="item"?"已选中列表项 ":"当前标签页 ").AppendLine(c.Name);
+            }
             if (c.ControlType == ControlType.Edit && !Regex.IsMatch(c.Name, Fields, Options)) continue;
             ControlTarget candidate;
-            try { candidate = new ControlTarget(el); }
+            try { candidate = new ControlTarget(el,grant); }
             catch (InvalidOperationException) { continue; }
             if (!candidate.Empty || candidate.Host != handle) continue;
             state.Append(candidate.Kind).Append(candidate.Label).Append(';');
@@ -310,16 +410,21 @@ internal sealed class WindowTarget
         scanned = 0;
         options.Clear();
         state.Length = 0;
+        visibleText.Length = 0;
         Inspect(root,0);
         fingerprint = state.ToString();
         // Do not offer indistinguishable fields or duplicate buttons.
         Dictionary<string,int> counts = new Dictionary<string,int>();
         foreach (ControlTarget option in options)
-            counts[option.Label] = counts.ContainsKey(option.Label) ? counts[option.Label]+1 : 1;
-        options.RemoveAll(delegate(ControlTarget item) { return counts[item.Label] != 1; });
+        {
+            string key = option.OptionKey;
+            counts[key] = counts.ContainsKey(key) ? counts[key]+1 : 1;
+        }
+        options.RemoveAll(delegate(ControlTarget item) { return counts[item.OptionKey] != 1; });
         StringBuilder line = new StringBuilder("READY");
         foreach (ControlTarget option in options)
             line.Append('|').Append(option.Kind).Append(':').Append(Desktop.Encode(option.Label));
+        if (ReadText && visibleText.Length>0) line.Append("|text:").Append(Desktop.Encode(visibleText.ToString()));
         ready = true;
         return line.ToString();
     }
@@ -331,12 +436,12 @@ internal sealed class WindowTarget
         string before = fingerprint;
         foreach (KeyValuePair<ControlTarget,string> field in written) field.Key.VerifyWritten(field.Value);
         Observe();
-        Require(before == fingerprint && index < options.Count && item.Label == options[index].Label);
+        Require(before == fingerprint && index < options.Count && item.Kind == options[index].Kind && item.Label == options[index].Label);
         ready = false;
         bool click = item.Kind != "fill";
         Require(click ? body.Length == 0 : body.Length > 0 && body.Length <= 240 &&
             !Regex.IsMatch(body, ControlTarget.Sensitive+@"|[\u0000-\u001f]", Options));
-        used[item.Label] = true;
+        if (item.Kind=="click" || item.Kind=="fill") used[item.Label] = true;
         item.Perform(item.Kind, click ? item.Label : body);
         lastAction = item;
         if (!click)
@@ -727,10 +832,26 @@ internal static class Desktop
         catch (Exception) { Output("REJECTED"); }
     }
 
+    private static void SetTargets(WindowTarget window,string request,bool initial)
+    {
+        string[] grant=request.Split('|');
+        if(grant[0]!=(initial?"ALLOW":"OBSERVE") || grant.Length>14)throw new InvalidDataException();
+        window.ClearTargets();
+        for(int i=1;i<grant.Length;i++)
+        {
+            if(initial && grant[i]=="TEXT")window.ReadText=true;
+            else {
+                string[] name=grant[i].Split(':');
+                if(name.Length!=2)throw new InvalidDataException();
+                window.AllowTarget(name[0],Decode(name[1]));
+            }
+        }
+    }
+
     internal static void Operate(WindowTarget window)
     {
         Output(window.Description());
-        if (Console.ReadLine() != "ALLOW") return;
+        SetTargets(window,Console.ReadLine()??"",true);
         string status = window.Observe();
         if (status == "READY") throw new InvalidOperationException();
         WindowPreview preview = new WindowPreview(window.PreviewHandle, window.PointerBounds);
@@ -739,8 +860,9 @@ internal static class Desktop
         {
             string line = preview.Command();
             if (line == null) return;
-            if (line == "OBSERVE" && ++scans <= 48)
+            if ((line == "OBSERVE" || line.StartsWith("OBSERVE|",StringComparison.Ordinal)) && ++scans <= 48)
             {
+                SetTargets(window,line,false);
                 Output(window.Observe());
                 continue;
             }
@@ -789,6 +911,7 @@ internal static class Desktop
     {
         try
         {
+            if (args.Length == 2 && args[0] == "document") return Galama.OfficeText.Read(args[1]);
             // Load the real UIA assemblies without looking up a desktop control.
             if (args.Length == 1 && args[0] == "check")
                 return AutomationElement.NameProperty != null && ControlType.Edit != null ? 0 : 1;

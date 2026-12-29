@@ -159,23 +159,38 @@
     channel.onmessage = async ({ data }) => {
       if (channel !== port || !view.isConnected || getFrame() !== view || view.src !== url) return;
       const { name, input, id } = data || {};
+      if (!mini && name==='market' && active()) {
+        window.dispatchEvent(new Event('galama:market'));
+        return;
+      }
       if (mini && name === 'mini') {
         miniEvent(input);
         return;
       }
-      if (!Number.isSafeInteger(id) || !['action', 'image'].includes(name)) return;
+      if (!Number.isSafeInteger(id) || !['action', 'files'].includes(name)) return;
       try {
         if (name === 'action' && input.action === 'connect') input.startAt = view.dataset.project || '';
         if (name === 'action' && input.action === 'frame' && (mini || !active())) {
           channel.postMessage({ id, ok: true, value: { hidden: true } });
           return;
         }
+        const prompt=name==='action' && input.action==='sessions' && ['prompt','answer','nativeReview'].includes(input.op);
+        if(prompt && (mini || !active())) throw Error('请打开小狐娘对话。');
         const snapshot = name === 'action' && input.action === 'snapshot';
         if (snapshot) input.mini = mini;
         const result = await ipcRenderer.invoke('galama:' + name, input);
         if (name === 'action' && input.action === 'frame' && (channel !== port || !active())) {
           channel.postMessage({ id, ok: true, value: { hidden: true } });
           return;
+        }
+        if(prompt && result.ok) {
+          if(channel!==port || !active()) throw Error('对话已切换。');
+          if(input.op==='nativeReview') {
+            // The iframe cannot select a workspace, interaction or mode.
+            window.dispatchEvent(new CustomEvent('galama:review',{detail:JSON.stringify(result.value)}));
+            channel.postMessage({id,ok:true,value:true});
+            return;
+          }
         }
         if (snapshot && result.ok && requested && !mini) {
           result.value.openDetail = requested;
@@ -189,6 +204,7 @@
     sendTheme();
     tellHost();
   });
+  window.addEventListener('galama:review-closed',()=>{tellHost();send('update');});
   ipcRenderer.on('galama:open', requestOpen);
   ipcRenderer.on('galama:update', (_e, value) => {
     const root = document.documentElement;

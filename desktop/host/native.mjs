@@ -1,3 +1,5 @@
+import { Worker as Thread } from 'node:worker_threads';
+import { namedControls } from './control-policy.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -7,6 +9,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ensure, InputError } from '../shared/spec.mjs';
+import { documentName, documentLimit, textLimit, textFile, attachmentName } from '../shared/attachments.mjs';
+import { sensitive } from '../shared/content.mjs';
 
 const run = promisify(execFile);
 // The shipped host contains the verified source in its ASAR. Unit tests
@@ -79,10 +83,12 @@ export async function toolchain(version, input = source) {
         '/optimize+',
         '/codepage:65001',
         '/reference:System.dll',
+        '/reference:System.Xml.dll',
         '/reference:System.Windows.Forms.dll',
         '/reference:System.Drawing.dll',
         ...references.map(f => '/reference:' + f),
         input,
+        ...(input === source ? [join(dirname(source), 'Office.cs')] : []),
       ],
     };
   }
@@ -208,6 +214,41 @@ function exchange(exe, signal, mode = 'pick') {
   };
 }
 
+// The parser gets a copy of the selected bytes and an empty environment.
+// Terminating a worker does not stop ongoing conversations or reminders.
+async function pdfText(bytes) {
+  ensure(Buffer.from(bytes.subarray(0, 5)).toString('latin1') === '%PDF-', '请选择有效的 PDF 文件。');
+  const failed = '无法提取 PDF 文字，请检查文件或导出文本。';
+  const thread = new Thread(new URL('./galama-pdf.mjs', import.meta.url), {
+    workerData: new Uint8Array(bytes),
+    env: {},
+    execArgv: [],
+    resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 16 },
+  });
+  let timer;
+  try {
+    const value = await new Promise((resolve, reject) => {
+      const fail = () => reject(new InputError(failed));
+      thread.once('message', resolve);
+      thread.once('error', fail);
+      thread.once('exit', fail);
+      timer = setTimeout(fail, 10000);
+    });
+    if (!value?.content)
+      throw new InputError(
+        {
+          limit: 'PDF 最多 50 页、42,000 字，请分段添加。',
+          empty: '未提取到 PDF 文字。扫描件请先识别文字。',
+          locked: '不读取加密 PDF，请另选文件。',
+        }[value?.error] || failed,
+      );
+    return Buffer.from(value.content, 'utf8');
+  } finally {
+    clearTimeout(timer);
+    await thread.terminate();
+  }
+}
+
 export class Native {
   available = process.platform === 'win32';
 
@@ -223,6 +264,35 @@ export class Native {
     }
     ensure(!this.closed && (await digest(artifact.exe)) === artifact.hash, '本地助手已改变，请重启 ZCode');
     return artifact.exe;
+  }
+
+  // Only the selected bytes go to the short-lived reader, never user paths,
+  // the API key, a workbook on disk or an Office application.
+  async document(name, bytes) {
+    const extension = documentName.exec(attachmentName(name));
+    ensure(
+      extension && bytes instanceof Uint8Array && bytes.length > 0 && bytes.length <= documentLimit,
+      '请选择不超过 5 MiB 的 PDF、DOCX、XLSX 或 PPTX。',
+    );
+    if (extension[1].toLowerCase() === 'pdf') return textFile(name + '.txt', await pdfText(bytes));
+    const exe = await this.prepare();
+    let result;
+    try {
+      const pending = run(exe, ['document', extension[1].toLowerCase()], {
+        cwd: dirname(exe),
+        env: environment(),
+        windowsHide: true,
+        timeout: 8000,
+        maxBuffer: textLimit,
+        encoding: 'buffer',
+      });
+      pending.child.stdin.on('error', () => {}); // A rejected file may close the pipe early.
+      pending.child.stdin.end(bytes);
+      result = (await pending).stdout;
+    } catch {
+      throw new InputError('未能读取文档正文。请检查文件格式、加密、宏或大小，或导出为文本再试。');
+    }
+    return textFile(name + '.txt', result);
   }
 
   async check() {
@@ -262,7 +332,7 @@ export class Native {
     }
   }
 
-  async session(mode, signal, progress, { title, confirm } = {}) {
+  async session(mode, signal, progress, { title, confirm, readText = false, names = [] } = {}) {
     ensure(mode === 'notepad' || mode === 'window', '只支持新建记事本或用户指定的本地窗口。');
     signal.throwIfAborted();
     progress('正在准备 Windows 辅助功能');
@@ -270,24 +340,42 @@ export class Native {
     signal.throwIfAborted();
     const pipe = exchange(exe, signal, mode === 'window' && title ? 'named' : mode);
     const fail = '窗口已变化、不可用或拒绝了操作。请核对实际窗口，未自动重试。';
+    function targets(grants) {
+      ensure(Array.isArray(grants) && grants.length <= 12, fail);
+      return new Set(
+        grants.map(({ kind, label }) => {
+          ensure(namedControls.has(kind) && label.length <= 80, fail);
+          return kind + ':' + encode(label);
+        }),
+      );
+    }
     let view;
     async function receive(timeout, message) {
       const line = await pipe.read(timeout, message);
       signal.throwIfAborted();
       ensure(line !== 'UNCHANGED', '按钮已调用一次，但没有观察到界面变化。请核对窗口，未重复点击。');
       const [tag, ...rows] = line.split('|');
+      let body;
+      if (readText && rows.at(-1)?.startsWith('text:')) {
+        body = Buffer.from(rows.pop().slice(5), 'base64')
+          .toString('utf8')
+          .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, ' ')
+          .trim();
+        ensure(body.length <= 1900 && !sensitive(body), '窗口中可能包含敏感资料，已停止。');
+      }
       ensure(tag === 'READY' && rows.length <= 24, message);
       const choices = rows.map(row => {
         const [kind, name] = row.split(':');
         ensure(
           (mode === 'notepad'
             ? kind === 'write'
-            : ['fill', 'click', 'tab', 'check', 'uncheck', 'select'].includes(kind)) && name,
+            : namedControls.has(kind) || ['fill', 'click', 'check', 'uncheck', 'select'].includes(kind)) &&
+            name,
           message,
         );
         return { kind, label: decode(name) };
       });
-      view = { choices };
+      view = { choices, ...(body ? { body } : {}) };
     }
     try {
       if (mode === 'window') {
@@ -307,9 +395,9 @@ export class Native {
           marker === 'CONFIRM' && app && caption && confirm && (!title || decode(caption) === title),
           rejected,
         );
-        await confirm({ app: decode(app), title: decode(caption) });
+        await confirm({ app: decode(app), title: decode(caption), ...(readText ? { readText: true } : {}) });
         signal.throwIfAborted();
-        pipe.write('ALLOW');
+        pipe.write(['ALLOW', ...(readText ? ['TEXT'] : []), ...targets(names)].join('|'));
         await receive(12000, '窗口已变化，或没有可操作的普通控件。请手动核对。');
       } else {
         progress('正在启动新的记事本，检查是否为空白文档');
@@ -317,10 +405,10 @@ export class Native {
       }
       return {
         frame: pipe.frame,
-        async observe(_goal, refresh) {
+        async observe(_goal, refresh, requested = names) {
           if (refresh && mode === 'window') {
             signal.throwIfAborted();
-            pipe.write('OBSERVE');
+            pipe.write(['OBSERVE', ...targets(requested)].join('|'));
             await receive(9500, fail);
           }
           return view;
@@ -339,6 +427,23 @@ export class Native {
             return '已' + verb + '「' + choice.label + '」，已回读选中状态。';
           }
           if (choice.kind === 'tab') return '已切换到「' + choice.label + '」标签页并核对选中状态。';
+          if (choice.kind === 'scrollTop' || choice.kind === 'scrollBottom')
+            return (
+              '已将「' +
+              choice.label +
+              '」滚至' +
+              (choice.kind === 'scrollTop' ? '顶部' : '底部') +
+              '并核对位置。'
+            );
+          if (choice.kind === 'item') return '已核对列表选中项「' + choice.label + '」。';
+          if (choice.kind === 'openNode' || choice.kind === 'closeNode')
+            return (
+              '已' +
+              (choice.kind === 'openNode' ? '展开' : '折叠') +
+              '节点「' +
+              choice.label +
+              '」并核对状态。'
+            );
           return choice.kind === 'fill'
             ? '已填写「' + choice.label + '」，回读一致。'
             : '已点击「' + choice.label + '」，观察到窗口内容变化。';

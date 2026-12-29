@@ -27,6 +27,9 @@ export const defaults = Object.freeze({
   parallel: 3,
   repairLimit: 1,
   memory: true,
+  workerHistory: true,
+  retainAttachments: false,
+  daily: false,
   proactive: true,
   notify: true,
   pose: 'auto',
@@ -43,8 +46,11 @@ const parse = JSON.parse;
 const enc = s => JSON.stringify(s);
 const schema = [
   'CREATE TABLE IF NOT EXISTS prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS checkpoints(id TEXT PRIMARY KEY,ts INTEGER,reason TEXT,bytes INTEGER,digest TEXT,stats TEXT)',
   'CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, title TEXT, root TEXT, summary TEXT, cursor INTEGER, since INTEGER, created INTEGER)',
   'CREATE TABLE IF NOT EXISTS messages (n INTEGER PRIMARY KEY AUTOINCREMENT, space TEXT, role TEXT, body TEXT, ts INTEGER, job TEXT, extra TEXT)',
+  'CREATE TABLE IF NOT EXISTS assets (id TEXT PRIMARY KEY, space TEXT NOT NULL, n INTEGER NOT NULL, title TEXT NOT NULL, ts INTEGER, image INTEGER, digest TEXT NOT NULL, data BLOB NOT NULL)',
+  'CREATE INDEX IF NOT EXISTS asset_scope ON assets(space,n)',
   'CREATE INDEX IF NOT EXISTS messages_thread ON messages(space,n)',
   'CREATE TABLE IF NOT EXISTS reactions (n INTEGER PRIMARY KEY, emoji TEXT NOT NULL, updated INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS unread (n INTEGER PRIMARY KEY, space TEXT NOT NULL)',
@@ -56,6 +62,11 @@ const schema = [
   "CREATE INDEX IF NOT EXISTS jobs_line ON jobs(space,json_extract(payload,'$.line'))",
   'CREATE TABLE IF NOT EXISTS worklines(id TEXT PRIMARY KEY,space TEXT NOT NULL,name TEXT NOT NULL,objective TEXT,context TEXT,projects TEXT,createdAtMs INTEGER,updatedAtMs INTEGER,rev INTEGER DEFAULT 1,archived INTEGER DEFAULT 0,UNIQUE(space,name))',
   'CREATE TABLE IF NOT EXISTS line_messages(n INTEGER,line TEXT,PRIMARY KEY(n,line))',
+  'CREATE TABLE IF NOT EXISTS brief_history(line TEXT,rev INTEGER,ts INTEGER,context TEXT,PRIMARY KEY(line,rev))',
+  "CREATE TRIGGER IF NOT EXISTS archive_brief AFTER UPDATE OF context ON worklines WHEN OLD.context<>NEW.context AND OLD.context<>'' BEGIN INSERT INTO brief_history VALUES(OLD.id,OLD.rev,NEW.updatedAtMs,OLD.context); END",
+  'CREATE TABLE IF NOT EXISTS recaps(id INTEGER PRIMARY KEY,space TEXT,line TEXT,ts INTEGER,body TEXT,sources TEXT)',
+  'CREATE TABLE IF NOT EXISTS worker_history(job TEXT PRIMARY KEY,space TEXT,binding TEXT,workspace TEXT,session TEXT,baseline TEXT,turns INTEGER,digest TEXT,data BLOB,ts INTEGER)',
+  'CREATE INDEX IF NOT EXISTS recap_by_space ON recaps(space,line,id)',
   'CREATE TABLE IF NOT EXISTS events (n INTEGER PRIMARY KEY, job TEXT, state TEXT, label TEXT, ts INTEGER)',
   'CREATE INDEX IF NOT EXISTS job_history ON events(job,n)',
   'CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, job TEXT, space TEXT, title TEXT, path TEXT, size INTEGER, digest TEXT, meta TEXT, ts INTEGER)',
@@ -76,17 +87,24 @@ export class Store {
         'PRAGMA busy_timeout=4000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;',
       );
       const version = db.prepare('PRAGMA user_version').get().user_version;
-      ensure(version <= 3, '需要新版小狐娘才能打开数据。');
-      // v3 introduces job kinds and dependencies older workers cannot process.
+      ensure(version <= 4, '需要新版小狐娘才能打开数据。');
+      // v4 adds native jobs and multiple files per message, incompatible with older workers.
       // Take one consistent local snapshot (including any committed WAL pages)
       // before migration. Only advance the format inside the schema transaction.
-      if (version > 0 && version < 3) {
+      if (version > 0 && version < 4) {
         const backupDir = join(dir, 'backups');
         mkdirSync(backupDir, { recursive: true });
-        db.prepare('VACUUM INTO ?').run(join(backupDir, 'before-0.4.0-' + uid() + '.db'));
+        db.prepare('VACUUM INTO ?').run(
+          join(backupDir, (version < 3 ? 'before-0.4.0-' : 'before-0.6.0-') + uid() + '.db'),
+        );
       }
       this.tx(() => {
+        // Some v3 previews retained at most one original per message.
+        const single = version < 4 && this.get("SELECT 1 FROM pragma_index_list('assets') WHERE origin='u'");
+        if (single) db.exec('DROP INDEX IF EXISTS asset_scope; ALTER TABLE assets RENAME TO single_assets');
         for (const sql of schema) db.exec(sql);
+        if (single)
+          db.exec('INSERT INTO assets SELECT * FROM single_assets ORDER BY rowid; DROP TABLE single_assets');
         initMemory(this);
         if (!this.get('SELECT 1 FROM spaces')) {
           const id = this.space('小狐娘');
@@ -111,7 +129,7 @@ export class Store {
             this.pref('current', this.space('小狐娘'));
           }
         }
-        db.exec('PRAGMA user_version=3');
+        db.exec('PRAGMA user_version=4');
         for (const j of this.jobs("state IN ('running','routing','checking','applying','stopping')")) {
           this.finish(j, 'interrupted', '上一次运行被中断。请核对已有文件，没有自动重发。');
         }
@@ -269,13 +287,22 @@ export class Store {
   }
   inbox() {
     return this.all(
-      'SELECT u.space,m.n,m.ts,m.job,m.body,m.extra,s.title FROM unread u JOIN messages m ON m.n=u.n JOIN spaces s ON s.id=u.space ORDER BY m.ts DESC,u.n DESC LIMIT 20',
+      `SELECT u.space,m.n,m.ts,m.job,m.body,m.extra,s.title, w.name AS matter,
+        CASE WHEN j.kind='turn' AND original.role='user' AND original.n>s.since AND NOT coalesce(json_extract(original.extra,'$.private'),0) THEN original.body END AS question
+      FROM unread u JOIN messages m ON m.n=u.n JOIN spaces s ON s.id=u.space
+      LEFT JOIN jobs j ON j.id=m.job
+      LEFT JOIN messages original ON original.n=json_extract(j.payload,'$.n') AND original.space=m.space
+      LEFT JOIN worklines w ON w.id=coalesce(json_extract(j.payload,'$.line'),(SELECT line FROM line_messages WHERE n=original.n LIMIT 1)) AND w.space=m.space
+      ORDER BY m.ts DESC,u.n DESC LIMIT 20`,
     ).map(m => ({
       space: m.space,
       n: m.n,
       when: m.ts,
       job: m.job || parse(m.extra).related,
-      title: m.title,
+      matter: m.matter || undefined,
+      title:
+        m.matter ||
+        (m.question && !sensitive(m.question) ? m.question.replace(/\s+/g, ' ').slice(0, 70) : m.title),
       body: m.body.slice(0, 150),
     }));
   }
@@ -385,6 +412,8 @@ export class Store {
   // A forgotten fact must not come back through the previous history, compaction or a late model response.
   boundary(id) {
     clearRecall(this);
+    this.run("DELETE FROM worker_history WHERE space=? OR ?=''", id, id);
+    this.run("DELETE FROM recaps WHERE space=? OR ?=''", id, id);
     this.run("DELETE FROM prefs WHERE k='changes:'||? OR (?='' AND k LIKE 'changes:%')", id, id);
     this.run(
       "UPDATE spaces SET since=coalesce((SELECT max(n) FROM messages WHERE space=spaces.id),0), cursor=0, summary='' WHERE id=? OR ?=''",
@@ -410,7 +439,7 @@ export class Store {
       "SELECT j.id,j.title,j.kind,j.state,j.note,j.rev,j.updated,json_extract(j.payload,'$.review.pass') AS reviewed,json_extract(j.payload,'$.question') AS awaiting,json_extract(j.payload,'$.repeat') AS repeat,json_extract(j.payload,'$.at') AS at, " +
         "json_extract(j.payload,'$.expression') AS expression,json_extract(j.payload,'$.timezone') AS timezone, " +
         "json_extract(j.payload,'$.maxRuns') AS maxRuns,json_extract(j.payload,'$.runCount') AS runCount FROM jobs j LEFT JOIN messages m ON m.job=j.id " +
-        "WHERE j.space=? AND j.kind NOT IN ('turn','forget','manage','legacy','digest') AND j.state!='archived' " +
+        "WHERE j.space=? AND j.kind NOT IN ('turn','forget','manage','legacy','digest','session') AND j.state!='archived' " +
         "AND (? IS NULL OR json_extract(j.payload,'$.line')=?) AND coalesce(json_extract(m.extra,'$.private'),0)=0 AND coalesce(json_extract(m.extra,'$.noMemory'),0)=0 " +
         "AND (j.state IN ('blocked','running','queued','waiting','scheduled','paused','checking') OR j.ts>?) ORDER BY j.state IN ('blocked','running','queued','waiting','scheduled','paused','checking') DESC,j.updated DESC,j.rowid DESC LIMIT 24",
       space,
@@ -454,6 +483,13 @@ export class Store {
       memory: memoryFacts(rows),
       workingState: workingState(rows, this.now()),
       recall: includePast && turn ? recall(this, row, before, turn.body, records, line) : [],
+      recaps: includePast
+        ? this.all(
+            'SELECT ts,body FROM recaps WHERE space=? AND line=? ORDER BY id DESC LIMIT 3',
+            space,
+            line || '',
+          ).map(r => ({ time: new Date(r.ts).toString(), text: r.body.slice(0, 720) }))
+        : [],
       earlier: includePast && !line ? row.summary : '',
       recent: records.map(m => ({ who: m.role, text: m.body.slice(0, 1250) })),
       activity: activities.map(({ title, kind, state, note, payload, awaiting, ...calendar }, i) => {
@@ -532,6 +568,7 @@ export class Store {
   }
   finish(job, state, body, meta = {}) {
     return this.tx(() => {
+      if (job.kind === 'session' || job.payload.native) meta = { ...meta, private: true, noMemory: true };
       const done = this.change(job, state, body);
       if (
         state === 'done' &&
@@ -545,7 +582,8 @@ export class Store {
       const pending = this.get('SELECT n,extra FROM messages WHERE job=?', job.id);
       if (pending) {
         clearRecall(this);
-        const { remembered, reference, noMemory } = parse(pending.extra);
+        const { remembered, reference, noMemory, history } = parse(pending.extra);
+        if (history) meta = { ...meta, history };
         if (noMemory || !this.settings().memory) meta = { ...meta, noMemory: true };
         if (remembered) meta = { ...meta, remembered };
         if (reference) meta = { ...meta, reference };
@@ -554,14 +592,14 @@ export class Store {
         pending &&
         this.last(job.space) !== pending.n &&
         !meta.folded &&
-        ['assignment', 'research', 'browse', 'compose', 'computer'].includes(job.kind)
+        ['assignment', 'research', 'browse', 'compose', 'computer', 'session'].includes(job.kind)
       ) {
         this.run('DELETE FROM unread WHERE n=?', pending.n);
         this.run(
           'UPDATE messages SET job=NULL,role=?,body=?,extra=? WHERE n=?',
           'system',
           job.title + ' · 已转入后台',
-          enc({ related: job.id, noMemory: meta.noMemory }),
+          enc({ related: job.id, noMemory: meta.noMemory, private: meta.private }),
           pending.n,
         );
         this.say(job.space, 'assistant', body, job.id, meta);

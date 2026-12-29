@@ -27,7 +27,12 @@ export function inspect(index, encoded) {
   // Report the position in the visible viewport without selecting text,
   // changing focus or painting into the page. Leave visible targets in place.
   const point = target => {
-    const owner = target.startContainer?.parentElement || target;
+    const ancestor = target.commonAncestorContainer;
+    const owner = ancestor
+      ? ancestor.nodeType === Node.TEXT_NODE
+        ? ancestor.parentElement
+        : ancestor
+      : target;
     for (const r of target.getClientRects()) {
       const x = Math.max(0, r.left),
         y = Math.max(0, r.top);
@@ -103,27 +108,69 @@ export function inspect(index, encoded) {
   let focus, pointer;
   const body = document.querySelector('main,[role=main],article,.document') || document.body;
   if (!body) return null;
-  if (index === -2) {
+  if (index === -3) {
+    const root = document.scrollingElement;
+    if (!root) return null;
+    const start = root.scrollTop;
+    const last = Math.max(0, root.scrollHeight - root.clientHeight);
+    const distance = Math.max(1, Math.round(innerHeight * 0.83));
+    const y = { 页首: 0, 页底: last, 下一屏: start + distance, 上一屏: start - distance }[term];
+    if (!Number.isFinite(y)) return null;
+    const next = Math.min(last, Math.max(y, 0));
+    scrollTo({ top: next, behavior: 'instant' });
+    if (Math.abs(root.scrollTop - next) > 2) return null;
+    pointer = [0.78, 0.65];
+    const line = document.elementFromPoint(innerWidth * 0.46, innerHeight * 0.48);
+    if (line && body.contains(line)) focus = line;
+  } else if (index === -2) {
     if (!term) return null;
     const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    const wanted = clean(term).toLowerCase();
+    let previous = '',
+      parts = [],
+      block,
+      total = 0;
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const pos = node.data.toLowerCase().indexOf(term.toLowerCase());
+      if ((total += node.length) > 500000) break;
+      const container = node.parentElement.closest(
+        'p,li,dd,dt,td,th,pre,h1,h2,h3,h4,h5,h6,div,section,article',
+      );
+      if (container !== block) {
+        previous = '';
+        parts = [];
+        block = container;
+      }
       if (
-        pos < 0 ||
         !visible(node.parentElement) ||
         node.parentElement.closest(
           'input,textarea,button,select,script,style,template,noscript,[hidden],[contenteditable=true]',
         )
-      )
+      ) {
+        previous = '';
+        parts = [];
         continue;
+      }
+      const joined = previous + node.data;
+      const pos = joined.toLowerCase().indexOf(wanted);
+      const start = pos - previous.length;
+      const from = start >= 0 ? { node, offset: start } : parts[pos];
+      // Preserve DOM offsets for a match spanning inline emphasis or code.
+      const tail = Math.max(0, wanted.length - 1);
+      previous = tail ? joined.slice(-tail) : '';
+      for (let i = Math.max(0, node.length - tail); i < node.length; i++) parts.push({ node, offset: i });
+      parts = tail ? parts.slice(-tail) : [];
+      if (pos < 0 || !from || start + wanted.length > node.length) continue;
       const range = document.createRange();
-      range.setStart(node, pos);
-      range.setEnd(node, pos + term.length);
+      range.setStart(from.node, from.offset);
+      range.setEnd(node, start + wanted.length);
       if (!range.getClientRects().length) continue;
       if (!point(range)) revealText(range);
       pointer = point(range);
-      if (!pointer || range.toString().toLowerCase() !== term.toLowerCase()) continue;
-      focus = node.parentElement;
+      if (!pointer || clean(range.toString()).toLowerCase() !== wanted) continue;
+      focus =
+        range.commonAncestorContainer.nodeType === Node.TEXT_NODE
+          ? node.parentElement
+          : range.commonAncestorContainer;
       break;
     }
     if (!focus) return { missing: true };
@@ -180,8 +227,16 @@ export function inspect(index, encoded) {
   }
   globalThis.galamaNodes = nodes;
   const focused = focus && clean((focus.innerText?.length > 80 ? focus : focus.parentElement)?.innerText);
+  const scroll = document.scrollingElement;
+  const viewport = scroll
+    ? {
+        top: Math.round(scroll.scrollTop),
+        bottom: Math.round(Math.max(0, scroll.scrollHeight - scroll.clientHeight)),
+      }
+    : undefined;
   return {
     pointer,
+    viewport,
     title: clean(document.title).slice(0, 160),
     body: body.innerText.slice(0, 160000),
     focused: focused?.slice(0, 3500),

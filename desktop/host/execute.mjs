@@ -59,7 +59,8 @@ export async function execute(engine, job, signal) {
       },
     });
     ensure(report?.summary && !sensitive(report.summary), '没有可展示的电脑操作结果。');
-    finish(report.attention ? 'attention' : 'done', report.summary, {
+    finish(report.attention ? 'attention' : 'done', report.headline || report.summary, {
+      receipts: report.receipts,
       links: report.links,
       quote: report.quote,
     });

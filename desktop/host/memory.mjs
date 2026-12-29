@@ -79,6 +79,8 @@ function retire(db, record, reason) {
     );
   }
   db.run("UPDATE spaces SET summary='' WHERE id=? OR ?=''", record.space, record.space);
+  db.run("DELETE FROM recaps WHERE space=? OR ?=''", record.space, record.space);
+  db.run("DELETE FROM worker_history WHERE space=? OR ?=''", record.space, record.space);
   db.advanceEpoch(record.space, 'memoryVersion');
 }
 

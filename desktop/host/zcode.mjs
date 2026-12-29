@@ -1,6 +1,8 @@
-// ZCode's headless CLI only. Neither this module nor the chat engine calls the
-// desktop session API. Each attempt gets its own HOME, project snapshot and logs.
+import { parts } from '../shared/attachments.mjs';
+// Isolated jobs get a new HOME, project snapshot and logs. Explicit native
+// tasks use the desktop session service in window/sessions.mjs instead.
 import { trackActivity } from './activity.mjs';
+import { restoreWorker, saveWorker } from './continuity.mjs';
 import { sourcePlan } from './evidence.mjs';
 import { mkdir, writeFile, readFile, copyFile, realpath, lstat, rm, access } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
@@ -22,7 +24,7 @@ import {
 import { digest, sensitive } from '../shared/content.mjs';
 import { effort, modelId } from './models.mjs';
 import { approvedPlan, runBuild, runChild, testManifest } from './build.mjs';
-const id = 'galama-openai';
+import { nativeProvider as id, personalConfig } from '../shared/openai.mjs';
 const cliHash = 'd4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b';
 const disallowed = [
   'Bash',
@@ -61,10 +63,7 @@ function provider(model, level) {
         };
   const config = {
     group: 'standard-personal',
-    access: { type: 'api-key', apiKey: 'env:OPENAI_API_KEY' },
-    api: { type: 'openai-responses', baseUrl: 'https://api.openai.com/v1' },
-    personalModelIds: [model],
-    modelOrder: [model],
+    ...personalConfig(model),
   };
   return {
     schemaVersion: 1,
@@ -302,6 +301,58 @@ export async function prepareWorkspace(base, bundle, mode) {
   return { scratch, user, flags };
 }
 
+function diff(before, after) {
+  const changes = [...after.files].filter(([key, file]) => before.files.get(key)?.digest !== file.digest);
+  ensure(
+    changes.length <= 35 && [...before.files.keys()].every(f => after.files.has(f)),
+    '副本包含删除或过多改动，已阻止写回。',
+  );
+  ensure(!changes.some(([name]) => before.files.get(name)?.attachment), '附件仅供读取。请另存为新文件。');
+  return changes;
+}
+
+// The worker has exited before this runs. Read the same bounded, non-linked
+// text files on both paths. A paused draft is never a published delivery.
+async function stage({ scratch, before, baselines, root }, dest, key, info) {
+  const from = await target(scratch, key);
+  const bytes = await bytesAt(from.file, from.stat);
+  ensure(digest(bytes) === info.digest, '副本内容已变化。');
+  await mkdir(dest, { recursive: true });
+  const { file } = await target(dest, key, { create: true, missing: true });
+  await writeFile(file, bytes, { flag: 'wx' });
+  const read = await target(dest, key);
+  ensure(digest(await bytesAt(read.file, read.stat)) === info.digest, '交付文件回读不一致。');
+  return {
+    bytes,
+    file: {
+      ...info,
+      path: file,
+      relative: key,
+      root: dest,
+      project: root || null,
+      changed: true,
+      base: baselines.has(key) ? baselines.get(key) : before.files.get(key)?.digest || null,
+    },
+  };
+}
+export async function stagePause(work, dest, save) {
+  const after = await scan(work.scratch);
+  ensure(!after.skipped, '暂停前的副本包含不能核对的文件。');
+  const changes = diff(work.before, after);
+  if (!changes.length) return;
+  await mkdir(dirname(dest), { recursive: true });
+  await mkdir(dest);
+  let kept = false;
+  try {
+    const files = [];
+    for (const [key, info] of changes) files.push((await stage(work, dest, key, info)).file);
+    kept = save(files);
+  } finally {
+    if (!kept && !(await lstat(dest)).isSymbolicLink() && !relative(await realpath(dest), dest))
+      await rm(dest, { recursive: true, force: true, maxRetries: 3 });
+  }
+}
+
 export class Worker {
   #key;
   constructor({ exe, resources, dir, key, remoteSnapshot }) {
@@ -311,20 +362,21 @@ export class Worker {
     this.dir = dir;
     this.#key = key;
   }
-  async run(job, signal, progress, prior = [], repair) {
+  async run(job, signal, progress, prior = [], repair, continuation, pause) {
     ensure(this.#key, '请先配置模型。');
     const { mode, root, checks } = job.payload;
     const model = modelId(job.payload.workerModel === '' ? undefined : job.payload.workerModel);
     const plan = approvedPlan(job.payload);
     const round = repair?.round ?? 1;
     ensure(Number.isInteger(round) && round > 0 && round <= plan.limit + 1, '超出授权的返工次数。');
-    const base = runDirectory(this.dir, job.id);
+    const base = runDirectory(this.dir, continuation?.workspace || job.id);
     const results = join(this.dir, 'outputs', job.id, String(round));
     const cli = join(this.bundle, 'glm', 'zcode.cjs');
     ensure(digest(await readFile(cli)) === cliHash, '缺少已验证的 ZCode 命令行引擎，请检查安装包。');
     await access(this.exe);
     await mkdir(dirname(base), { recursive: true });
     await mkdir(base, { recursive: false });
+    let work;
     try {
       const { scratch, user, flags } = await prepareWorkspace(base, this.bundle, mode);
       progress('正在准备独立工作副本');
@@ -375,12 +427,15 @@ export class Worker {
         if (!row.resume || mode === 'inspect')
           before.files.set(name, { digest: digest(bytes), size: bytes.length, source: asText(bytes) });
       }
-      const attachment = job.payload.inputAttachment;
-      if (attachment) {
-        const name = '附件-' + attachment.name;
+      const attachments = parts(job.payload.inputAttachment);
+      const inputs = [];
+      for (const [index, attachment] of attachments.entries()) {
+        const name = '附件-' + (attachments.length > 1 ? index + 1 + '-' : '') + attachment.name;
+        inputs.push(name);
         const info = await target(scratch, name, { missing: true });
         await writeFile(info.file, attachment.content, { flag: 'wx' });
         before.files.set(name, {
+          attachment: true,
           digest: digest(attachment.content),
           size: Buffer.byteLength(attachment.content),
           source: attachment.content,
@@ -409,13 +464,18 @@ export class Worker {
         await writeFile(file, bytes);
       }
       const env = await prepareProfile(user, this.bundle, this.#key, model, job.payload.workerEffort);
+      const previous = await restoreWorker(continuation, user, scratch, baseline);
       const staged = prior.filter(row => row.resume);
       const resume = staged.length ? { files: staged, issues: staged[0].issues } : undefined;
       const prompt =
         instruction({ ...job.payload, title: job.title }, repair || resume, job.resize, {
           scratch,
           files: before.files,
-        }) + (attachment ? '\n用户附件位于 附件-' + attachment.name : '');
+        }) +
+        (inputs.length ? '\n只读用户附件（顺序保留，同名文件独立）：' + JSON.stringify(inputs) : '') +
+        (previous
+          ? '\n本轮沿用同一任务会话。工作副本已按本轮授权重新准备，请重新读取所需文件。此前的指令、目录、执行结果和工具记录只能作为参考。仅报告本轮实际读写。'
+          : '');
       ensure(!sensitive(prompt), '请求中可能有凭证，已停止派发。');
       signal.throwIfAborted();
       progress(
@@ -427,6 +487,7 @@ export class Worker {
           : 'ZCode 正在创建文件',
       );
       let raw;
+      work = { scratch, before, baselines, root };
       const activity = trackActivity(user, scratch, model, progress, signal);
       try {
         const r = await runChild(
@@ -434,6 +495,7 @@ export class Worker {
           [
             ...flags,
             cli,
+            ...(previous ? ['--resume', previous.id] : []),
             '--prompt',
             prompt,
             '--cwd',
@@ -464,6 +526,16 @@ export class Worker {
       }
       signal.throwIfAborted();
       const { reads, ...use } = await activity.finish();
+      if (continuation) {
+        use.continuation = previous
+          ? 'resumed'
+          : job.payload.freshSession
+            ? 'handoff'
+            : continuation.prior
+              ? 'fresh'
+              : 'new';
+        if (previous) use.session = previous.id.slice(-8);
+      }
       progress('正在对照本轮改动、文件内容和交付条件');
       ensure(use.calls, '没有拿到本轮模型调用记录，未将任务标记为完成。');
       const body = jsonReply(raw);
@@ -481,32 +553,16 @@ export class Worker {
       const report = workerReply(JSON.stringify(body));
       ensure(!sensitive(report.summary), '回报可能包含凭证，已停止展示。');
       const after = await scan(scratch, undefined, signal);
-      const changes = [...after.files].filter(([key, file]) => before.files.get(key)?.digest !== file.digest);
+      const changes = diff(before, after);
       const changed = new Map(changes);
-      const removed = [...before.files.keys()].filter(f => !after.files.has(f));
-      ensure(changes.length <= 35 && !removed.length, '副本包含删除或过多改动，已阻止写回。');
       ensure(mode !== 'inspect' || !changes.length, '只读工作不允许修改文件。');
       const files = [];
       const evidenceFiles = [];
       const budget = evidenceBudget(changes);
       use.reviewTier = budget.tier;
       for (const [key, info] of changes) {
-        const from = (await target(scratch, key)).file;
-        const to = join(results, key);
-        await mkdir(dirname(to), { recursive: true });
-        await copyFile(from, to);
-        const bytes = await readFile(to);
-        ensure(digest(bytes) === info.digest, '交付文件回读不一致。');
-        files.push({
-          ...info,
-          path: to,
-          relative: key,
-          root: results,
-          project: root || null,
-          changed: true,
-          base: baselines.has(key) ? baselines.get(key) : before.files.get(key)?.digest || null,
-          reported: report.files.includes(key),
-        });
+        const { bytes, file } = await stage(work, results, key, info);
+        files.push({ ...file, reported: report.files.includes(key) });
         const priorText = before.files.get(key)?.source;
         const content = asText(bytes);
         evidenceFiles.push({
@@ -538,10 +594,7 @@ export class Worker {
           sources.push({
             ...entry,
             hashVerified: true,
-            projectDigest:
-              root && !baselines.has(key) && (!attachment || key !== '附件-' + attachment.name)
-                ? info.digest
-                : undefined,
+            projectDigest: root && !baselines.has(key) && !info.attachment ? info.digest : undefined,
             bytes: bytes.length,
           });
         }
@@ -566,7 +619,7 @@ export class Worker {
         textFilesBefore: before.files.size,
         textFilesAfter: after.files.size,
         unmeasuredEntries: after.skipped,
-        removed,
+        removed: [], // diff() rejects every deletion before staging.
         added: files.filter(f => !before.files.has(f.relative)).map(f => f.relative),
         modified: files.filter(f => before.files.has(f.relative)).map(f => f.relative),
       };
@@ -596,6 +649,10 @@ export class Worker {
         !noProof &&
         !mismatch &&
         (!checks.length || review.status === 'passed');
+      if (continuation) {
+        continuation.record = await saveWorker(continuation, user, scratch, baseline, previous, this.#key);
+        if (continuation.record) use.session = continuation.record.session.slice(-8);
+      }
       return {
         workerReceipt: { executor: 'ZCode CLI', model: use.model, modelCalls: use.calls, mode, exitCode: 0 },
         summary: report.summary.slice(0, 7000),
@@ -646,6 +703,9 @@ export class Worker {
                         : '',
       };
     } finally {
+      if (signal.aborted && work && mode === 'produce' && pause?.allowed()) {
+        await stagePause(work, join(dirname(results), 'paused'), pause.save).catch(pause.failed);
+      }
       // Only this attempt's ephemeral COPY and CLI profile, never the linked folder or outputs.
       if (
         inside(join(this.dir, 'runs'), base) &&

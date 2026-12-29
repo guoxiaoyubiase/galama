@@ -1,5 +1,5 @@
 import { showArt } from './art.js';
-import { jobIconOf } from './work.js';
+import { jobIconOf, verifyInfo } from './work.js';
 import {
   poses as poseNames,
   states,
@@ -48,11 +48,20 @@ function activity(ui, { add }) {
       svg('right'),
     ),
   );
+  add(row('code', 'ZCode 任务', '', ui.showPanel('sessions'), null, svg('right')));
   const groupJobs = (label, rows, limit = Infinity) => {
     if (!rows.length) return;
     add(section(label));
     for (const j of rows.slice(0, limit)) {
-      const place = j.space !== sid() ? state.spaces.find(t => t.id === j.space)?.title : '';
+      const duplicate = rows.some(t => t.id !== j.id && t.title === j.title);
+      const place =
+        j.space !== sid()
+          ? state.spaces.find(t => t.id === j.space)?.title
+          : duplicate
+            ? [state.lines.find(l => l.id === j.line)?.name, dateStamp(j.ts), j.id.slice(-4)]
+                .filter(Boolean)
+                .join(' · ')
+            : '';
       const pending = needed(j) || j.state === 'failed';
       const info = scheduled(j) && j.at ? dateStamp(j.at) : j.note || states[j.state];
       const text = [
@@ -63,7 +72,7 @@ function activity(ui, { add }) {
             : j.state === 'waiting'
               ? '等你确认'
               : '需要关注'
-          : j.state === 'paused'
+          : j.state === 'paused' || j.livePaused
             ? '已暂停'
             : '',
         info,
@@ -77,11 +86,16 @@ function activity(ui, { add }) {
         pending ? '−' : j.state === 'done' ? svg('check') : null,
       );
       const line = row(null, j.title, text, () => showRail('activity', j.id));
+      const preview = line.querySelector('small');
+      if (preview)
+        preview.replaceChildren(
+          ...text.split(/([vV]?\d+(?:[.,:/-]\d+)*%?)/u).map((s, i) => (i % 2 ? span(s, 'amount') : s)),
+        );
       line.prepend(status);
       line.classList.add('jobLine');
       line.setAttribute(
         'aria-label',
-        j.title + '，' + (j.livePaused ? '已暂停' : states[j.state] || '查看详情'),
+        [j.title, j.livePaused ? '已暂停' : states[j.state] || '查看详情', text].join('，'),
       );
       add(line);
     }
@@ -130,15 +144,44 @@ async function detail(ui, { add, a, go }) {
   const title = j.title;
   add(row(jobIconOf(j), jobTitle(j), dateStamp(j.ts), null, j.kind));
   if (j.space !== sid()) add(btn('回到这段对话', 'chat', () => go(j.space)));
-  if (!['turn', 'legacy', 'digest', 'forget'].includes(j.kind))
+  if (!['turn', 'legacy', 'digest', 'forget', 'session'].includes(j.kind))
     add(btn('引用这项工作', 'reply', () => quote({ job: j.id }, j.space), 'pill citeWork'));
-  if (j.state === 'waiting' && j.note) add(para(j.note, 'alert'));
-  if (j.note && !ongoing(j) && j.state !== 'waiting') add(para(j.note, 'ink'));
+  const approval = j.state === 'waiting' && j.kind === 'session';
+  if (approval) add(verifyInfo(j, true));
+  else if (j.state === 'waiting' && j.note) add(para(j.note, 'alert'));
+  if (j.note && !j.tracking && !ongoing(j) && j.state !== 'waiting') add(para(j.note, 'ink'));
+  if (j.receipts?.length)
+    add(
+      section('已核实 · ' + j.receipts.length + ' 步'),
+      ...j.receipts.map((s, i) => para(i + 1 + '　' + s, 'ink')),
+    );
   if (j.observation) {
-    const { title, url, body, controls, available, receipts } = j.observation;
+    const { title, url, body, controls, available, receipts, pages, viewport } = j.observation;
     const live = element('div', 'opView', section(url ? '当前网页' : '当前窗口'));
+    if (pages)
+      live.append(
+        element(
+          'div',
+          'opLabels',
+          ...pages.map(p =>
+            element(
+              'span',
+              p.active ? 'ink' : '',
+              (p.active ? '当前 · ' : '') +
+                p.label +
+                ' · ' +
+                (p.title || new URL(p.url).hostname) +
+                (p.loaded ? '' : ' · 待打开'),
+            ),
+          ),
+        ),
+      );
     if (title) live.append(element('strong', '', title));
     if (url) live.append(element('small', '', url));
+    if (viewport?.bottom)
+      live.append(
+        element('small', '', '滚动位置 ' + Math.round((viewport.top / viewport.bottom) * 100) + '%'),
+      );
     if (body) live.append(element('pre', 'readout', body));
     if (receipts.length)
       live.append(section('已核实 · ' + receipts.length), ...receipts.map(item => para(item, 'ink')));
@@ -150,7 +193,12 @@ async function detail(ui, { add, a, go }) {
       );
     add(live);
   }
-  if (j.goal) add(para(j.goal));
+  if (j.goal && !approval)
+    add(
+      j.nativePrompt
+        ? element('details', 'taskGoal', element('summary', '', '查看任务要求'), para(j.goal))
+        : para(j.goal),
+    );
   if (j.line && j.space === sid())
     add(
       row(
@@ -160,12 +208,7 @@ async function detail(ui, { add, a, go }) {
         ui.showPanel('line', { id: j.line }),
       ),
     );
-  if (
-    j.space === sid() &&
-    j.state === 'done' &&
-    ['assignment', 'document', 'research', 'compose', 'browse', 'computer'].includes(j.kind) &&
-    ui.state.lines.some(l => !l.archived && l.id !== j.line)
-  )
+  if (j.space === sid() && j.canFile && ui.state.lines.some(l => !l.archived && l.id !== j.line))
     add(btn('调整所属事项', 'folder', ui.showPanel('moveDelivery', { job: j }), 'linkButton'));
   if (j.project) add(para(j.project));
   if (j.buildTrigger)
@@ -232,10 +275,10 @@ async function detail(ui, { add, a, go }) {
   if (j.repeat && j.repeat !== 'once')
     add(para('重复频率　' + j.period + (j.runs ? ' · 已触发 ' + j.runs + ' 次' : '')));
   const c = controls(j);
-  if (j.state === 'attention' || j.state === 'interrupted') {
+  if (!j.tracking && (j.state === 'attention' || j.state === 'interrupted')) {
     const done = btn('已查看，归档', null, () => jobAction(j, 'dismiss'), 'pill');
     add(c ? element('div', 'actions', ...c.childNodes, done) : actions(done));
-  } else add(c);
+  } else if (c) add(c);
   if (j.files.length) add(section('交付'), ...j.files.map(fileCard));
   if (j.review)
     add(
@@ -288,6 +331,17 @@ async function detail(ui, { add, a, go }) {
     if (originals?.length) add(para('交付时确认原项目未改动　' + originals.join('、')));
   }
   if (j.use?.calls) {
+    if (j.use.continuation)
+      add(
+        para(
+          {
+            resumed: '沿用原 ZCode 后台会话',
+            handoff: '按要求换新会话接手',
+            fresh: '原会话不可用或范围有变，已开启新会话',
+            new: '独立 ZCode 后台会话',
+          }[j.use.continuation] + (j.use.session ? ' · ' + j.use.session : ''),
+        ),
+      );
     add(
       section('后台 ZCode'),
       para(j.use.calls + ' 次模型调用 · ' + Number(j.use.tokens).toLocaleString('zh-CN') + ' tokens'),
@@ -322,7 +376,17 @@ function files(ui, { add }) {
   for (const f of files.slice(0, showFiles)) {
     const sub = [
       dateStamp(f.ts).replace(/ (\d{2}:\d{2})$/, ' · $1'),
-      f.applied ? '已写回' : f.canApply ? '待写回' : f.imported ? '旧版文件' : f.sent ? '附件' : '',
+      f.applied
+        ? '已写回'
+        : f.canApply
+          ? '待写回'
+          : f.imported
+            ? '旧版文件'
+            : f.sent
+              ? f.saved
+                ? '本机附件'
+                : '附件'
+              : '',
     ]
       .filter(Boolean)
       .join(' · ');
@@ -379,11 +443,11 @@ function settings(ui, { add }) {
   add(
     poses,
     choice('外观', 'theme', { system: '跟随 ZCode', light: '浅色', dark: '深色' }),
-    setting(s, updateSettings, 'mini', '迷你界面', '切到其他 ZCode 页面后显示', 'chat'),
+    setting(s, updateSettings, 'mini', '迷你界面', '切到其他页面后显示', 'chat'),
     row(
       'edit',
       '我的偏好',
-      s.instructions || '称呼、语气和工作习惯',
+      s.instructions || '称呼、语气和习惯',
       showPanel('preferences'),
       null,
       svg('right'),
@@ -391,43 +455,14 @@ function settings(ui, { add }) {
     row('memory', '记忆', s.memory ? '已开启' : '已暂停', showPanel('memory'), null, svg('right')),
     rule(),
     section('后台与提醒'),
-    row('time', '定时任务', '提醒、查询、项目计划和文件跟进', showPanel('plans'), null, svg('right')),
-    setting(s, updateSettings, 'proactive', '主动跟进', '提醒、计划查询、文件变化和待确认事项', 'activity'),
-    setting(s, updateSettings, 'notify', '桌面通知', '只提示有新消息，不显示对话内容', 'bell'),
+    row('time', '定时任务', '提醒、查询和项目计划', showPanel('plans'), null, svg('right')),
+    setting(s, updateSettings, 'proactive', '主动跟进', '到期、文件变化与待办', 'activity'),
+    setting(s, updateSettings, 'notify', '桌面通知', '隐藏消息内容', 'bell'),
     row(
       'time',
       '免打扰',
       s.quietStart ? s.quietStart + ' 至 ' + s.quietEnd : '未设置',
       showPanel('quiet'),
-      null,
-      svg('right'),
-    ),
-    choice('文件检查间隔', 'watchInterval', { 5: '5 秒', 15: '15 秒', 30: '30 秒', 60: '60 秒' }),
-    setting(s, updateSettings, 'review', '每次执行前都确认', '包括打开程序、生成文件与后台工作', 'check'),
-    setting(s, updateSettings, 'pause', '暂停后台', '暂停新工作和提醒，仍可对话', 'pause'),
-    rule(),
-    section('模型与数据'),
-    row(
-      'chat',
-      '模型搭配',
-      state.modelPresetId
-        ? modelProfiles[state.modelPresetId].name + ' · ' + s.assistantModel
-        : s.assistantModel + ' / ' + s.workerModel,
-      showPanel('models'),
-      null,
-      svg('right'),
-    ),
-    row('activity', '模型用量', '最近 30 天', showPanel('usage'), null, svg('right')),
-    row(
-      'chat',
-      '远程协作',
-      {
-        off: '未启用',
-        open: '等待私聊配对',
-        request: '等你核对',
-        linked: state.remote.channel + ' · ' + state.remote.title,
-      }[state.remote.phase],
-      showPanel('remote'),
       null,
       svg('right'),
     ),
@@ -443,14 +478,52 @@ function settings(ui, { add }) {
       20: '20',
     }),
     choice('项目自动返工', 'repairLimit', { 0: '关闭', 1: '最多 1 次', 2: '最多 2 次' }),
-    para(state.modelReady ? '已读取当前用户的 OpenAI 密钥' : '未找到 OPENAI_API_KEY'),
-    para(
-      state.modelReady
-        ? '消息、相关记忆、附件和必要的项目文本会通过 OpenAI API 处理，使用你的额度。对话与交付保存在本机。'
-        : '请设置当前 Windows 用户环境变量 OPENAI_API_KEY，完全退出 ZCode 后重新启动。请勿把密钥发到聊天里。',
+    choice('文件检查间隔', 'watchInterval', { 5: '5 秒', 15: '15 秒', 30: '30 秒', 60: '60 秒' }),
+    setting(s, updateSettings, 'review', '每次执行前都确认', '程序、文件及后台任务', 'check'),
+    setting(s, updateSettings, 'pause', '暂停后台', '暂停新任务和提醒', 'pause'),
+    rule(),
+    section('模型与数据'),
+    row(
+      'chat',
+      '模型搭配',
+      state.modelPresetId
+        ? modelProfiles[state.modelPresetId].name + ' · ' + s.assistantModel
+        : s.assistantModel === s.workerModel
+          ? s.assistantModel
+          : s.assistantModel + ' / ' + s.workerModel,
+      showPanel('models'),
+      null,
+      svg('right'),
     ),
-    para(
-      '小狐娘 0.5.2　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
+    row(
+      'computer',
+      '操作工具',
+      state.tools.mobile
+        ? '手机宽度预览 · 390 × 844'
+        : state.tools.active === 'computer-use'
+          ? '优先操作电脑'
+          : state.tools.active === 'browser-use'
+            ? '优先操作网页'
+            : null,
+      showPanel('tools'),
+      null,
+      svg('right'),
+    ),
+    row('activity', '模型用量', '最近 30 天', showPanel('usage'), null, svg('right')),
+    row('folder', '备份与恢复', null, showPanel('storage'), null, svg('right')),
+    row('help', '问题反馈', null, showPanel('feedback'), null, svg('right')),
+    row(
+      'chat',
+      '远程协作',
+      {
+        off: '未启用',
+        open: '等待私聊配对',
+        request: '等你核对',
+        linked: state.remote.channel + ' · ' + state.remote.title,
+      }[state.remote.phase],
+      showPanel('remote'),
+      null,
+      svg('right'),
     ),
   );
 }

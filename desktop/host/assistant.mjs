@@ -1,8 +1,14 @@
+import { resetTools, selectTools, toolChoice } from './tools.mjs';
 import { periodText } from './schedule.mjs';
+import { newProfile } from './onboarding.mjs';
 import { progress } from './state.mjs';
+import { webInputs } from '../shared/web-policy.mjs';
 import { runtime } from './runtime.mjs';
+import { checkpoints } from './checkpoints.mjs';
+import { upkeep } from './upkeep.mjs';
 import {
   projectRevision,
+  canFileDelivery,
   projectRules,
   projects,
   connected,
@@ -21,20 +27,22 @@ import {
   setLine,
 } from './coordinator.mjs';
 import { modelSettings, profileId } from './models.mjs';
-// The only public caller is the local, sandboxed desktop window. No chat session APIs.
+// Only the local desktop can authorize an operation on an existing ZCode task.
+import { desktopAction, confirmSession, pollSessions, endBrowser } from './sessions.mjs';
 import { poses, scheduled } from '../shared/labels.mjs';
 import { basename } from 'node:path';
-import { ensure, safeError, text } from '../shared/spec.mjs';
+import { ensure, safeError, text, InputError } from '../shared/spec.mjs';
 import { quiet, address } from '../shared/policy.mjs';
 import { Store, defaults } from './store.mjs';
 import { sensitive } from '../shared/content.mjs';
-import { applyFile, folder, inside, verifiedFile, previewFile } from './files.mjs';
+import { applyFile, projectFolder, verifiedFile, previewFile } from './files.mjs';
 import { remoteProject } from '../shared/scope.mjs';
 import { remoteInfo, pairing } from './remote.mjs';
 import { listSkills } from '../shared/skills.mjs';
+import { listAssets, dropAsset, openAsset } from './assets.mjs';
 import { admit } from './queue.mjs';
 import { follow } from './follow.mjs';
-import { submit, resolveReference, confirmChange, route } from './turns.mjs';
+import { submit, recoverTurn, resolveReference, confirmChange, route } from './turns.mjs';
 import { execute } from './execute.mjs';
 import { Previews } from './previews.mjs';
 
@@ -46,7 +54,30 @@ const view = job => ({
   space: job.space,
   title: job.title,
   kind: job.kind,
-  state: job.state,
+  state:
+    job.kind === 'session' && job.state === 'scheduled'
+      ? job.payload.blocked
+        ? 'attention'
+        : 'running'
+      : job.state,
+  session: job.kind === 'session' ? job.payload.link : undefined,
+  canFile: canFileDelivery(job),
+  recoverDraft: job.kind === 'turn' && !!job.payload.attachment && !job.payload.provider,
+  tracking: job.kind === 'session' && job.state === 'scheduled',
+  canInterrupt: !!(
+    job.kind === 'session' &&
+    job.state === 'scheduled' &&
+    job.payload.activeExecution &&
+    !job.payload.blocked
+  ),
+  nativePrompt:
+    job.kind === 'session' &&
+    job.state === 'scheduled' &&
+    job.payload.blocked &&
+    job.payload.promptStamp &&
+    !job.payload.answered
+      ? job.payload.promptKind
+      : undefined,
   rev: job.rev,
   ts: job.ts,
   updated: job.updated,
@@ -68,6 +99,24 @@ const view = job => ({
   runs: job.payload.runCount,
   file: job.payload.file,
   hasProject: !!job.payload.root,
+  instructions: job.kind === 'session' && job.state === 'waiting' ? job.payload.instructions : undefined,
+  approval: job.state === 'waiting' ? job.payload.disclosure : undefined,
+  web:
+    job.state === 'waiting' &&
+    job.payload.url &&
+    (job.kind === 'browse' || (job.kind === 'computer' && job.payload.target === 'browser'))
+      ? {
+          url: job.payload.url,
+          pages: job.payload.pages,
+          goal: job.payload.goal,
+          terms:
+            job.kind === 'computer'
+              ? webInputs(job.payload.goal)
+                  .filter(i => i.kind === 'siteSearch')
+                  .map(i => i.label)
+              : [],
+        }
+      : undefined,
   format: job.payload.format,
   ongoing: job.payload.ongoing,
   explain: job.payload.explain,
@@ -151,6 +200,7 @@ export class Assistant {
     clearInterval(this.timer);
     for (const c of this.inflight.values()) c.abort();
     await Promise.allSettled(this.pending);
+    if (this.maintenance) await Promise.allSettled([this.maintenance]);
     this.db.close();
   }
   alert(job) {
@@ -179,6 +229,8 @@ export class Assistant {
     const settings = db.settings();
     return {
       space: { ...space, root: space.root ? basename(space.root) : '' },
+      welcome: !mini && !messages.length && newProfile(db),
+      uploads: mini ? [] : listAssets(db, space.id),
       spaces,
       projectRevision: projectRevision(db, space.id),
       projects: projects(db, space.id).map((root, i) => ({
@@ -186,8 +238,15 @@ export class Assistant {
         name: basename(root),
         remote: remoteProject(root),
       })),
-      lines: mini ? [] : listLines(db, space.id),
+      lines: mini
+        ? []
+        : listLines(db, space.id).map(l => ({
+            ...l,
+            context: l.context?.slice(0, 2400),
+            long: l.context?.length > 2400,
+          })),
       pinned: db.pref('pin:' + space.id),
+      tools: toolChoice(db, space.id),
       remote: remoteInfo(db, space.id),
       messages,
       paging,
@@ -200,6 +259,7 @@ export class Assistant {
       permission: this.runtime.mode(),
       home: db.pref('bunny.root'),
       memories: mini ? [] : db.memories(space.id),
+      upkeep: mini ? undefined : { running: !!this.upkeep, last: db.pref('upkeep.status') },
       reference: this.references.get(space.id),
       notices,
       unread: spaces.reduce((n, s) => n + s.unread, 0),
@@ -225,13 +285,17 @@ export class Assistant {
       scheduledRun: p.scheduledRun,
       buildTrigger: p.buildTrigger,
       depends: p.depends?.map(id => view(db.job(id))),
-      predecessor: p.predecessor,
+      predecessor: p.predecessor || p.continueSession || p.following || p.previous,
       successor: p.successor,
       project: remoteProject(p.root) ? '远程项目 · ' + basename(p.root) : p.root,
       reads: p.reads?.map(s => s.file),
       unverifiedReport: p.unverifiedReport,
       changes: p.changes,
       history: db.all('SELECT state,label,ts FROM events WHERE job=? ORDER BY n', id),
+      receipts:
+        job.kind === 'computer'
+          ? JSON.parse(db.get('SELECT extra FROM messages WHERE job=?', id)?.extra || '{}').receipts
+          : undefined,
       files: db.all('SELECT * FROM files WHERE job=?', id).map(viewFile),
       checks: [...(p.initialChecks || []).map(c => ({ ...c, initial: true })), ...(p.checks || [])],
       results: [...(p.initialChecks || []).map((_, i) => p.initialResults?.[i]), ...(p.results || [])],
@@ -260,6 +324,18 @@ export class Assistant {
     this.luna.model = s.assistantModel;
     this.luna.effort = s.assistantEffort;
     if (changes.memory === false) this.db.boundary('');
+    else if (changes.retainAttachments === false) this.db.advanceEpoch('');
+    if (changes.workerHistory === false) {
+      this.db.run('DELETE FROM worker_history');
+      this.db.advanceEpoch('', 'memoryVersion');
+    }
+    if (
+      changes.memory === false ||
+      changes.daily === false ||
+      changes.proactive === false ||
+      changes.pause === true
+    )
+      this.upkeep?.abort();
     this.db.pref('settings', s);
   }
   setProject(space, root, index = 1, append = false) {
@@ -303,6 +379,16 @@ export class Assistant {
   }
   async act(a) {
     ensure(!this.closed && a && typeof a.action === 'string', '请求无效。');
+    ensure(!this.maintenance, '正在处理本机备份，请稍候。');
+    if (a.action === 'checkpoints') {
+      if (a.op === 'list') return checkpoints(this, a);
+      this.maintenance = checkpoints(this, a);
+      try {
+        return await this.maintenance;
+      } finally {
+        this.maintenance = null;
+      }
+    }
     if (a.action === 'frame')
       return this.previews.pull(a, () => {
         if (this.closed || this.db.pref('current') !== a.space) return;
@@ -313,6 +399,19 @@ export class Assistant {
       space = db.thread(a.space || db.pref('current'));
     let value;
     switch (a.action) {
+      case 'tools':
+        selectTools(db, space.id, a);
+        break;
+      case 'sessions':
+        return desktopAction(this, space, a);
+      case 'recoverTurn':
+        return recoverTurn(this, space, a);
+      case 'sentFile':
+        return openAsset(db, space.id, a.id);
+      case 'dropAsset':
+        ensure(a.confirm === true && db.pref('current') === space.id, '请在当前对话确认移除附件。');
+        dropAsset(db, space.id, a.id);
+        break;
       case 'snapshot':
         return this.snapshot(a.space, a.count, false, a.cursor, a.fileCount, a.pastCount);
       case 'find': {
@@ -362,6 +461,19 @@ export class Assistant {
         break;
       case 'usage':
         return db.all('SELECT * FROM model_usage WHERE day>=? ORDER BY day DESC,role,model', db.day(-29));
+      case 'collectNotes':
+        ensure(a.confirm === true && Number.isInteger(a.windowId), '请在本机确认整理范围。');
+        return upkeep(this, { manual: true, space: space.id });
+      case 'cancelNotes':
+        this.upkeep?.abort();
+        return;
+      case 'recaps':
+        return db
+          .all(
+            'SELECT r.id,r.ts,r.sources,w.name FROM recaps r LEFT JOIN worklines w ON w.id=r.line WHERE r.space=? ORDER BY r.id DESC LIMIT 100',
+            space.id,
+          )
+          .map(r => ({ ...r, sources: JSON.parse(r.sources) }));
       case 'permission':
         await this.runtime.setMode(a.mode);
         break;
@@ -386,6 +498,7 @@ export class Assistant {
         db.tx(() => {
           db.boundary(space.id);
           db.pref('pin:' + space.id, '');
+          resetTools(db, space.id);
           db.say(space.id, 'system', '新一段对话已开始。已保存的记忆仍可使用。');
         });
         this.references.delete(space.id);
@@ -399,6 +512,11 @@ export class Assistant {
         const line = await catalog(db, space.id).get(a.id);
         return {
           name: line.space.name,
+          context: line.context.summary,
+          versions: db.all(
+            'SELECT rev,ts,length(context) AS size FROM brief_history WHERE line=? ORDER BY rev DESC',
+            a.id,
+          ),
           sessions: line.sessions,
           progress: progress(db, space.id, a.id),
           files: db
@@ -410,9 +528,20 @@ export class Assistant {
             .map(viewFile),
         };
       }
+      case 'briefVersion': {
+        const old = db.get(
+          'SELECT h.context FROM brief_history h JOIN worklines w ON h.line=w.id WHERE w.space=? AND h.line=? AND h.rev=?',
+          space.id,
+          a.id,
+          a.version,
+        );
+        ensure(old, '没有找到这个版本。');
+        return old.context;
+      }
       case 'projectRules':
         return projectRules(db, space.id, a.index, a.projectRevision);
       case 'moveDelivery':
+      case 'restoreBrief':
       case 'saveLine':
       case 'archiveLine':
       case 'pin':
@@ -430,11 +559,13 @@ export class Assistant {
           });
         }
         break;
+      case 'commands':
       case 'skills': {
         const active = listLines(db, space.id).find(x => x.id === db.pref('pin:' + space.id));
         const roots = projects(db, space.id).filter(
           (_, i) => !active?.projects.length || active.projects.includes(i + 1),
         );
+        if (a.action === 'commands') return this.device.skills(a.windowId, { roots, commands: true });
         return listSkills(this.device, a.windowId, roots);
       }
       case 'catalog': {
@@ -442,7 +573,14 @@ export class Assistant {
         const items = await this.device.catalog(a.windowId);
         return items
           .filter(p => !attached.includes(p.root))
-          .map(({ id, name, path, remote, online }) => ({ id, name, path, remote, online }));
+          .map(({ id, name, path, remote, online, projectId }) => ({
+            id,
+            name,
+            path,
+            remote,
+            online,
+            projectId,
+          }));
       }
       case 'linkProject':
       case 'connect': {
@@ -459,8 +597,7 @@ export class Assistant {
           }
         } else root = await this.device.pickFolder(a.startAt);
         if (!root) return;
-        const real = await folder(root);
-        ensure(!inside(real, db.dir) && !inside(db.dir, real) && real !== db.dir, '请选取独立的项目目录。');
+        const real = await projectFolder(root, db.dir);
         this.setProject(db.thread(space.id), real, 1, a.action === 'linkProject' || a.additional === true);
         break;
       }
@@ -507,13 +644,14 @@ export class Assistant {
         break;
       }
       case 'send':
+        this.upkeep?.abort();
         value = submit(this, space, a);
         break;
       case 'handoff': {
         const job = db.job(a.id);
         ensure(canHandoff(job) && job.rev === a.rev && job.space === space.id, '任务已变化，请重新核对。');
         const reply = text(a.answer || '', 1600, '补充要求', !job.payload.question);
-        value = repeatAssignment(this, job, reply).id;
+        value = repeatAssignment(this, job, reply, { fresh: !job.payload.question || a.fresh === true }).id;
         break;
       }
       case 'stop':
@@ -526,6 +664,14 @@ export class Assistant {
       case 'dismiss': {
         const job = db.job(a.id);
         ensure(job.rev === a.rev, '这一项已有变化，请刷新后再操作。');
+        if (job.kind === 'session') {
+          if (a.action === 'approve') confirmSession(this, job, a);
+          else if (a.action === 'stop' && ['waiting', 'scheduled'].includes(job.state)) this.stop(job);
+          else if (a.action === 'dismiss' && ['interrupted', 'attention'].includes(job.state))
+            db.change(job, 'archived', '已查看。');
+          else throw new InputError('请从原生任务详情发起新的操作。');
+          break;
+        }
         if (a.action === 'recheck') {
           ensure(
             a.confirm === true &&
@@ -565,7 +711,7 @@ export class Assistant {
             value = submit(
               this,
               db.thread(job.space),
-              { goal: m.body, reference: job.payload.reference },
+              { goal: m.body, reference: job.payload.reference, windowId: a.windowId },
               job.payload.provider,
             );
           } else {
@@ -678,6 +824,12 @@ export class Assistant {
     return value;
   }
   stop(job, reason = '已停止。已交付的文件会保留。') {
+    if (job.kind === 'session') {
+      ensure(job.state === 'scheduled' || job.state === 'waiting', '请先等待 ZCode 的接收回执。');
+      endBrowser(this, job);
+      reason =
+        job.state === 'scheduled' ? '已结束这条跟进，原生任务未停止。' : '已取消，没有向 ZCode 发送指令。';
+    }
     ensure(
       ['blocked', 'queued', 'waiting', 'running', 'routing', 'checking', 'scheduled', 'paused'].includes(
         job.state,
@@ -721,7 +873,7 @@ export class Assistant {
     );
   }
   async tick() {
-    if (this.closed) return;
+    if (this.closed || this.maintenance) return;
     if (this.ticking) {
       this.again = true;
       return;
@@ -731,6 +883,7 @@ export class Assistant {
       const db = this.db,
         s = db.settings();
       wakeReady(this);
+      pollSessions(this);
       if (!this.inflight.size && s.memory) db.tidyMemory?.();
       const ready = db.jobs("state='queued'");
       const running = [...this.inflight.values()].map(c => c.job).filter(Boolean);
@@ -743,6 +896,7 @@ export class Assistant {
         this.launch(job);
       }
       if (accepted.length) this.signal();
+      if (s.daily && !ready.length) upkeep(this);
       if (!s.pause && s.proactive && this.now() >= this.nextWatch) {
         this.nextWatch = this.now() + 2000;
         // Keep the scan in pending for shutdown, but release the admission

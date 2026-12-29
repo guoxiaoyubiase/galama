@@ -7,6 +7,8 @@ import {
   BunnyWorklineService,
   renderScheduleSpaceLabel,
   spaceContextExcerpt,
+  SPACE_CONTEXT_SUMMARY_LIMIT,
+  validateSpaceContextSummary,
 } from '../vendor/minimax/bunny-core.js';
 import { ensure, text } from '../shared/spec.mjs';
 import { digest, sensitive } from '../shared/content.mjs';
@@ -76,7 +78,9 @@ function saveSpace(db, space, values) {
     now = db.now();
   const name = plain(values.name, 60, '事项名称').replace(/\s+/g, ' ');
   const goal = plain(values.objective ?? current?.objective ?? '', 500, '事项目标', true);
-  const brief = plain(values.context ?? current?.context ?? '', 2400, '事项简报', true);
+  const brief = validateSpaceContextSummary(
+    plain(values.context ?? current?.context ?? '', SPACE_CONTEXT_SUMMARY_LIMIT, '事项简报', true),
+  );
   const roots = values.projects ?? current?.projects ?? [];
   ensure(Array.isArray(roots) && roots.every(r => r && connected(db, space, r)), '请先关联项目。');
   ensure(
@@ -101,6 +105,13 @@ function saveSpace(db, space, values) {
 
 // Adapter to the upstream workline service. Job links are the actual foreign
 // keys in the durable job payload, so there is no second session store.
+export function canFileDelivery(job) {
+  return (
+    job.state === 'done' &&
+    (['assignment', 'document', 'research', 'compose', 'browse', 'computer'].includes(job.kind) ||
+      (job.kind === 'session' && !!job.payload.link && ['send', 'create', 'watch'].includes(job.payload.op)))
+  );
+}
 export function catalog(db, space) {
   const getSpace = id => ({
     space: rowOf(db, space, id),
@@ -150,10 +161,7 @@ export function catalog(db, space) {
       const job = db.job(sessionId),
         line = rowOf(db, space, id);
       ensure(
-        job.space === space &&
-          !line.archived &&
-          job.state === 'done' &&
-          ['assignment', 'document', 'research', 'compose', 'browse', 'computer'].includes(job.kind),
+        job.space === space && !line.archived && canFileDelivery(job),
         '只可调整同一对话中已完成的工作。',
       );
       ensure(
@@ -188,6 +196,19 @@ export async function editLine(db, space, a) {
   }
   const current = a.id ? rowOf(db, space, a.id) : null;
   if (current) ensure(current.rev === a.rev, '事项已有变化，请重新打开。');
+  if (a.action === 'restoreBrief') {
+    ensure(current && a.confirm === true && Number.isSafeInteger(a.version), '请先核对历史版本。');
+    const saved = db.get('SELECT context FROM brief_history WHERE line=? AND rev=?', a.id, a.version);
+    ensure(saved && saved.context !== current.context, '没有找到不同的简报版本。');
+    db.run(
+      'UPDATE worklines SET context=?,rev=rev+1,updatedAtMs=? WHERE id=? AND rev=?',
+      saved.context,
+      db.now(),
+      current.id,
+      current.rev,
+    );
+    return current.id;
+  }
   if (a.action === 'archiveLine') {
     ensure(current && typeof a.archived === 'boolean', '请选择事项。');
     ensure(

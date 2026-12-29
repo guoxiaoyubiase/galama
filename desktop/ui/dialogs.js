@@ -1,4 +1,7 @@
 import { worklineDialog } from './worklines.js';
+import { sessionDialog } from './sessions.js';
+import { storageDialog } from './storage.js';
+import { extensions } from './extensions.js';
 import { permissions } from '../shared/labels.mjs';
 import { previewTable } from './format.js';
 import { act } from './bridge.js';
@@ -36,6 +39,85 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
   } = ui;
   const { name, args: a } = p,
     s = state.settings;
+  if (name === 'sessions') return sessionDialog(ui, p, add);
+  if (name === 'extensions') return extensions(ui, a, add);
+  if (name === 'storage') return storageDialog(ui, p, add);
+  if (name === 'feedback') {
+    const space = sid();
+    const preview = await act('diagnostics', { space });
+    add(
+      section('本机诊断摘要'),
+      element('pre', 'diagnostics', preview),
+      para('仅含版本和任务统计，可自行复制。'),
+      actions(
+        btn('复制摘要', 'copy', async () => {
+          await act('diagnostics', { space, preview });
+          toast('已复制本机摘要。');
+        }),
+      ),
+      rule(),
+      section('向项目反馈'),
+      para('反馈表单不会带上摘要或对话。提交后公开，请先检查隐私信息。'),
+      actions(btn('打开 GitHub 反馈页', 'link', () => act('feedbackPage'), 'primary')),
+    );
+    return title;
+  }
+  if (name === 'tools') {
+    const space = sid(),
+      { mode, mobile, byDefault } = state.tools;
+    const option = (label, current, choices) => {
+      const input = element('select');
+      input.setAttribute('aria-label', label);
+      for (const [value, title] of Object.entries(choices)) input.add(new Option(title, value));
+      input.value = current;
+      add(element('label', 'config', span(label), input));
+      return input;
+    };
+    add(section('当前对话'));
+    const use = option('优先工具', mode, {
+      inherit: '跟随默认',
+      none: '不指定',
+      'computer-use': '电脑操控',
+      'browser-use': '网页操作',
+    });
+    const layout = option('隔离网页预览', mobile ? 'mobile' : 'desktop', {
+      desktop: '桌面 · 1050 × 780',
+      mobile: '手机 · 390 × 844',
+    });
+    add(
+      para(
+        '发出 @computer-use 或 @browser-use 后，这段对话会记住你的选择。手机尺寸只改变网页宽度，保留完整画面。',
+      ),
+      rule(),
+      section('本机对话'),
+    );
+    const fallback = option('默认工具', byDefault ? 'computer' : 'off', {
+      off: '不指定',
+      computer: '电脑操控',
+    });
+    add(
+      para('仅影响后续对话的工具选择。每次操作都需重新确认，不沿用之前的窗口、网址和授权。'),
+      actions(
+        btn('取消', null, back, 'flat'),
+        btn(
+          '保存',
+          null,
+          async () => {
+            await act('tools', {
+              space,
+              mode: use.value,
+              mobile: layout.value === 'mobile',
+              byDefault: fallback.value === 'computer',
+            });
+            closePanel();
+            await refresh();
+          },
+          'primary',
+        ),
+      ),
+    );
+    return title;
+  }
   if (name === 'permission') {
     for (const [mode, [name, description]] of Object.entries(permissions)) {
       add(
@@ -67,14 +149,14 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       add(row('activity', label, total.calls + ' 次 · ' + total.tokens.toLocaleString() + ' tokens'));
     add(
       rule(),
-      para(
-        '按本机日期统计，包含已回报用量的返工和复核。异常中断、未回报用量的调用可能缺失。费用以模型服务账单为准。',
-      ),
+      para('OpenAI API 按用量计费，处理消息和任务所需的记忆、附件与项目文本。对话和交付保存在本机。'),
+      para('这里只统计已回报的用量，实际费用以服务商账单为准。'),
     );
     return title;
   }
   if (name === 'skills') {
     const items = await act('skills', { space: sid() });
+    add(row('code', '@zcode', '查看左侧任务，或给原任务补充要求', showPanel('sessions')));
     add(para('只在本次消息中使用。已启用的 ZCode 文本技能会随请求发给模型，不能自动授权执行。'));
     for (const item of items)
       add(
@@ -166,6 +248,8 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       'lines',
       'line',
       'editLine',
+      'briefHistory',
+      'briefVersion',
       'models',
       'decisions',
       'handoff',
@@ -187,6 +271,7 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
       row('file', '文件', null, showPanel('files')),
       row('memory', '记忆', null, showPanel('memory')),
       row('settings', '自定义', null, showPanel('settings')),
+      row('help', '问题反馈', null, showPanel('feedback')),
       row(s.pause ? 'play' : 'pause', s.pause ? '恢复后台' : '暂停后台', null, async () => {
         await updateSettings({ pause: !s.pause });
         closePanel();
@@ -256,7 +341,7 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
     );
   } else if (name === 'add') {
     add(
-      row('paper', '添加文件', '图片、文本、代码、CSV 或 TSV', async () => {
+      row('paper', '添加文件', '图片、PDF、Office、文本或代码，最多 6 份', async () => {
         const space = sid(),
           f = await act('attach', { space });
         if (f && sid() === space) {
@@ -271,14 +356,29 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
         showPanel('project'),
       ),
       row('folder', '我的事项', '设置长期目标、简报和关联项目', showPanel('lines')),
+      row('code', 'ZCode 任务', '查看、接手或新建左侧任务', showPanel('sessions')),
       row('file', '选择技能', '输入 @ 或 $技能名 使用', showPanel('skills')),
+      row('code', '命令与扩展', '斜杠命令、插件市场和项目 MCP 工具', showPanel('extensions')),
       row('computer', '操作电脑', 'Computer Use · 看窗口实况，随时改口', () => ui.useSkill('computer-use')),
       row('link', '操作网页', 'Browser Use · 看隔离浏览器的实时画面', () => ui.useSkill('browser-use')),
+      row(
+        'code',
+        '操作动态网页',
+        'ZCode 内置浏览器 · 在原生任务中授权',
+        showPanel('sessions', { mode: 'browser' }),
+      ),
+      row('computer', '操作工具', '对话偏好和网页预览尺寸', showPanel('tools')),
       row('pick', '选取单个控件', '手动指定输入框或浏览按钮', showPanel('pick')),
       rule(),
       row('file', '查看交付文件', null, showPanel('files')),
       row('bell', '提醒与跟进', null, showPanel('plans')),
     );
+  } else if (name === 'extracted') {
+    const f = await act('extractedText', { space: sid(), id: a.id });
+    title = f.title;
+    add(para('只发送下方提取的文字。原文件保留在本机。'), element('pre', 'readout', f.content));
+    if (/\.pdf$/i.test(f.title)) add(para('PDF 只读取文字层，可能含隐藏文字或缺少扫描页。请在发送前核对。'));
+    if (/\.xlsx$/i.test(f.title)) add(para('单元格按原始值提取，日期可能显示为数字。公式不会计算。'));
   } else if (name === 'sent') {
     const f = await act('sentFile', { space: sid(), id: a.id });
     title = f.title;
@@ -289,7 +389,11 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
     }
     add(
       f.image ? pic : element('pre', 'readout', f.content),
-      para('这是你发送的附件。本机预览仅在本次运行期间保留，较早的附件会从内存释放。'),
+      para(
+        f.saved
+          ? '这份附件已保存在当前对话的本机记录中。'
+          : '本机预览仅在本次运行期间保留。可在记忆设置中开启保留后续附件。',
+      ),
       actions(
         btn(
           '再次添加到消息',
@@ -303,6 +407,26 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
         ),
       ),
     );
+    if (f.saved)
+      add(
+        btn(
+          '移除这份附件',
+          'remove',
+          () =>
+            ask(
+              '移除本机附件？',
+              '将移除这条消息保存的附件，旧备份、已生成的交付和聊天文字会保留。',
+              async () => {
+                await act('dropAsset', { space: sid(), id: a.id, confirm: true });
+                closePanel();
+                await refresh();
+              },
+              '移除',
+              true,
+            ),
+          'danger',
+        ),
+      );
   } else if (name === 'preview') {
     const f = await act('preview', { id: a.id });
     title = f.title;
@@ -346,9 +470,91 @@ export async function dialogContents(ui, p, { add, go, small, title }) {
           ),
         ),
       );
+  } else if (name === 'recaps') {
+    const logs = await act('recaps', { space: sid() });
+    title = '整理记录';
+    if (!logs.length) add(para('还没有整理记录。'));
+    for (const r of logs) {
+      add(section([dateStamp(r.ts), r.name].filter(Boolean).join(' · ')));
+      for (const item of r.sources) {
+        const link = ui.referenceLink({ message: item.message, title: '查看原话' });
+        link.addEventListener('click', closePanel, { once: true });
+        add(group(para(item.kind + ' · ' + item.quote, 'ink'), link));
+      }
+    }
   } else if (name === 'memory') {
     small('plus', '添加记忆', showPanel('editMem', { title: '添加记忆' }));
     add(setting(s, updateSettings, 'memory', '使用记忆', '保留偏好和对话摘要', 'memory'));
+    if (s.memory) {
+      add(
+        setting(
+          s,
+          updateSettings,
+          'retainAttachments',
+          '在本机保留附件',
+          '保存今后发送的图片和文字（含文档提取结果），供追问和备份。关闭后停止自动读取，已存内容仍保留。',
+          'paper',
+        ),
+      );
+      add(
+        setting(
+          s,
+          updateSettings,
+          'workerHistory',
+          '接续后台会话',
+          '仅在本机保留，关闭会清除后台会话副本',
+          'chat',
+        ),
+      );
+      const { running, last } = state.upkeep;
+      const scope = sid();
+      const run = async () => {
+        await back();
+        const data = await act('collectNotes', { space: scope, confirm: true });
+        toast(
+          '整理了 ' +
+            data.groups +
+            ' 组记录，新增 ' +
+            data.saved +
+            ' 条记忆，精简 ' +
+            data.tidied +
+            ' 份简报。',
+        );
+        await refresh();
+      };
+      add(
+        setting(s, updateSettings, 'daily', '每日整理', '空闲 30 分钟后整理各对话，使用模型额度', 'time'),
+        s.daily && (s.pause || !s.proactive)
+          ? para('恢复后台工作并开启主动跟进后，每日整理才会运行。')
+          : null,
+        last
+          ? para(
+              dateStamp(last.ts) +
+                ' · ' +
+                (last.error ||
+                  '整理 ' +
+                    last.groups +
+                    ' 组，精简 ' +
+                    last.tidied +
+                    ' 份简报' +
+                    (last.refused ? '，' + last.refused + ' 份保留原文' : '')),
+            )
+          : null,
+        actions(
+          btn('整理记录', null, showPanel('recaps')),
+          running
+            ? btn('停止整理', null, () => act('cancelNotes'), 'danger')
+            : btn('现在整理', null, () =>
+                ask(
+                  '整理当前对话？',
+                  '使用模型从新增聊天和交付里摘录决定、约定和待定问题，精简超长事项简报并保留原版。会使用模型额度。',
+                  run,
+                  '开始整理',
+                ),
+              ),
+        ),
+      );
+    }
     for (const personal of [true, false]) {
       const rows = state.memories.filter(m => !m.space === personal);
       add(section(personal ? '个人记忆' : '这段对话'));

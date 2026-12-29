@@ -129,6 +129,7 @@ export async function inbound(engine, data, signal, track) {
     { provider, peer, event, goal, at } = data;
   if (
     engine.closed ||
+    engine.maintenance ||
     !Object.hasOwn(networks, provider) ||
     ![peer, event].every(x => /^[0-9a-f]{64}$/.test(x)) ||
     !goal ||

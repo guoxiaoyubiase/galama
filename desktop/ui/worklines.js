@@ -1,3 +1,4 @@
+import { verifyInfo } from './work.js';
 import { act } from './bridge.js';
 import { element, para, section, row, btn, field, actions, rule, dateStamp, span, toast } from './dom.js';
 import { states, scheduled, needed, effortLabels, modelProfiles, defaultModel } from '../shared/labels.mjs';
@@ -25,7 +26,11 @@ export async function worklineDialog(ui, p, { add, small, title }) {
           '结束原任务并将工作交给新的 ZCode 任务。保留事项、验收条件、已保存的草稿和后续步骤。未完成的一轮将停止。',
       ),
       answer,
-      para('新任务会等你确认后再执行。请勿填写凭证。'),
+      para(
+        question
+          ? '确认后将补充要求交回原任务。会话无法恢复时会重新核对。请勿填写凭证。'
+          : '新任务会等你确认后再执行。请勿填写凭证。',
+      ),
       actions(
         btn('取消', null, back, 'flat'),
         btn(
@@ -50,7 +55,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
             'div',
             'card',
             row('activity', j.title, place, open),
-            para([j.target, j.note].filter(Boolean).join('\n'), 'ink'),
+            j.state === 'waiting' ? verifyInfo(j, true) : para(j.note, 'ink'),
             ui.controls(j, true) || btn('查看详情', 'right', open),
           ),
         );
@@ -58,15 +63,15 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     };
     group(
       '等你回答',
-      jobs.filter(j => j.question),
+      jobs.filter(j => j.question || j.nativePrompt === 'question'),
     );
     group(
       '等你批准',
-      jobs.filter(j => j.state === 'waiting'),
+      jobs.filter(j => j.state === 'waiting' || (j.nativePrompt && j.nativePrompt !== 'question')),
     );
     group(
       '需要关注',
-      jobs.filter(j => j.state !== 'waiting' && !j.question),
+      jobs.filter(j => j.state !== 'waiting' && !j.question && !j.nativePrompt),
     );
   } else if (name === 'plans') {
     const jobs = state.jobs.filter(
@@ -99,7 +104,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
           j =>
             j.line === x.id &&
             j.space === space &&
-            ['running', 'queued', 'checking', 'waiting', 'blocked'].includes(j.state),
+            (j.tracking || ['running', 'queued', 'checking', 'waiting', 'blocked'].includes(j.state)),
         ).length;
         const sub = [count ? count + ' 项待处理' : '', x.objective || x.context || dateStamp(x.updatedAtMs)]
           .filter(Boolean)
@@ -122,10 +127,18 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     const pin = () => execute('pin', { id: selected === line.id ? '' : line.id });
     add(
       line.objective && para(line.objective, 'ink'),
-      line.context && para(line.context),
+      detail.context && para(detail.context),
       actions(
         !line.archived && btn(selected === line.id ? '取消固定' : '在这件事上继续', 'chat', pin, 'primary'),
         btn('编辑', 'edit', showPanel('editLine', { id: line.id }), 'pill'),
+        detail.versions.length
+          ? btn(
+              '历史版本',
+              null,
+              showPanel('briefHistory', { id: line.id, versions: detail.versions }),
+              'flat',
+            )
+          : null,
       ),
     );
     if (line.missing)
@@ -160,8 +173,45 @@ export async function worklineDialog(ui, p, { add, small, title }) {
         'flat',
       ),
     );
+  } else if (name === 'briefHistory') {
+    title = '简报历史版本';
+    for (const v of a.versions)
+      add(
+        row(
+          'file',
+          '第 ' + v.rev + ' 版 · ' + v.size + ' 字',
+          dateStamp(v.ts) + ' 存档',
+          showPanel('briefVersion', { id: a.id, version: v.rev }),
+        ),
+      );
+  } else if (name === 'briefVersion') {
+    title = '简报 · 第 ' + a.version + ' 版';
+    const saved = await act('briefVersion', { space, id: a.id, version: a.version });
+    add(
+      para(saved, 'ink'),
+      actions(
+        btn(
+          '恢复此版',
+          null,
+          () =>
+            ask(
+              '恢复这版简报？',
+              '当前简报将存为一个历史版本。项目、目标和任务保持原样。',
+              () => execute('restoreBrief', { id: a.id, rev: line.rev, version: a.version, confirm: true }),
+              '恢复此版',
+            ),
+          'primary',
+        ),
+      ),
+    );
   } else if (name === 'moveDelivery') {
-    add(para('只调整本次交付和文件在事项里的归类。原对话、记忆和项目位置保持不变。'));
+    add(
+      para(
+        a.job.session
+          ? '只调整本次工作记录的归类。原生任务和项目位置保持不变，原对话不会加入记忆。'
+          : '只调整本次交付和文件在事项里的归类。原对话、记忆和项目位置保持不变。',
+      ),
+    );
     for (const item of state.lines.filter(x => !x.archived && x.id !== a.job.line)) {
       add(
         row('folder', item.name, item.objective, () =>
@@ -173,7 +223,8 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     title = line ? '编辑事项' : '新建事项';
     const nameField = field(line?.name, '事项名称', 60);
     const goal = field(line?.objective, '希望达成的目标', 500);
-    const brief = field(line?.context, '事项简报，例如格式、约束和验收条件', 2400, 'textarea');
+    const original = line?.long ? (await act('lineDetail', { space, id: line.id })).context : line?.context;
+    const brief = field(original, '事项简报，例如格式、约束和验收条件', 32000, 'textarea');
     add(nameField, goal, brief);
     const choices = [];
     if (state.projects.length) {
@@ -260,7 +311,9 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     };
     add(actions(btn('取消', null, back, 'flat'), btn('保存', null, save, 'primary')));
   } else if (name === 'catalog') {
-    const items = await act('catalog', { space });
+    const items = (await act('catalog', { space })).filter(
+      v => !p.args.project || (!v.remote && v.projectId === p.args.project),
+    );
     if (!items.length) add(para('没有其他 ZCode 项目。也可以返回选择本地文件夹。'));
     for (const item of items) {
       const description = [item.remote ? '远程 · 仅读取' : '本机', item.online ? '' : '暂不可用', item.path]
@@ -325,6 +378,12 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     if (state.projects.length > 1)
       add(para('在消息里写出项目名，或编辑事项并勾选项目。同一项目下的不同事项可在独立副本中并行。'));
   } else if (name === 'models') {
+    if (!state.modelReady)
+      add(
+        para(
+          '请在 Windows 用户环境变量里设置 OPENAI_API_KEY，然后从托盘退出并重启 ZCode。请勿把密钥发到聊天里。',
+        ),
+      );
     const { assistantModel, workerModel, assistantEffort, workerEffort } = state.settings;
     const assistant = field(assistantModel, '管家模型 ID', 75),
       task = field(workerModel, '任务模型 ID', 75);

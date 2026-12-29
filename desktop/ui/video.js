@@ -151,7 +151,13 @@ export function createViewer(jobAction) {
         unchanged++;
       } else {
         period = result.waiting ? 120 : 500;
-        clear(result.unavailable ? '暂时无法读取画面，请检查目标窗口或网页。' : '等待画面…');
+        clear(
+          result.unavailable
+            ? '暂时无法读取画面，请检查目标窗口或网页。'
+            : result.waiting
+              ? '正在等待页面绘制…'
+              : '等待画面…',
+        );
       }
       // PrintWindow must repaint even a static document to inspect it.
       // Back off only for a visible native frame, never during an action.
@@ -201,7 +207,13 @@ export function createViewer(jobAction) {
     }
     if (!active) return;
     const read = active.target === 'read';
-    title.textContent = read ? '网页阅读' : active.target === 'browser' ? '浏览器实况' : '窗口实况';
+    title.textContent = read
+      ? '网页阅读'
+      : active.target === 'embedded'
+        ? 'ZCode 内置浏览器'
+        : active.target === 'browser'
+          ? '浏览器实况'
+          : '窗口实况';
     caption.textContent = control?.lastAction || job?.note || '';
     caption.title = caption.textContent;
     stop.hidden = !read || !job;

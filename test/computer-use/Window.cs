@@ -26,6 +26,8 @@ internal sealed class WindowProbe : Form
     private readonly RadioButton up = new RadioButton(), down = new RadioButton();
     private readonly TabControl tabs = new TabControl();
     private readonly Label status = new Label();
+    private readonly ListBox choices = new ListBox();
+    private readonly TreeView folders = new TreeView();
     private volatile int clicks;
     private int code = 1;
     private readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer();
@@ -37,7 +39,7 @@ internal sealed class WindowProbe : Form
         StartPosition = FormStartPosition.Manual;
         Location = new Point(20,20);
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        ClientSize = new Size(350,410);
+        ClientSize = new Size(350,495);
         Opacity = 0.01;
         ShowInTaskbar = false;
         title.AccessibleName="标题";
@@ -66,6 +68,18 @@ internal sealed class WindowProbe : Form
         tabs.TabPages.Add("概览");
         tabs.TabPages.Add("详情");
         tabs.TabPages.Add("忽略");
+        choices.SetBounds(5,390,145,92);
+        choices.AccessibleName="文章";
+        choices.Items.Add("未批准的项目");
+        choices.Items.Add("沙丘笔记");
+        for(int row=1;row<=8;row++)choices.Items.Add("条目 "+row.ToString());
+        choices.Items.Add("星河札记");
+        choices.SelectedIndex=0;
+        if(controlled)status.Text="第 864 页";
+        folders.SetBounds(161,390,145,92);
+        folders.Nodes.Add("参考资料").Nodes.Add("书签");
+        Controls.Add(choices);
+        Controls.Add(folders);
         Controls.Add(tabs);
         match.Text="区分大小写";
         wrap.Text="自动换行";
@@ -81,7 +95,7 @@ internal sealed class WindowProbe : Form
             Controls.Add(c);
             x+=110;
         }
-        limit.Interval=controlled || externalName!=null ? 180000 : 18000;
+        limit.Interval=controlled || externalName!=null ? 180000 : 36000;
         limit.Tick+=delegate {Close();};
         Shown+=delegate {
             IntPtr first=title.Handle;
@@ -163,6 +177,39 @@ internal sealed class WindowProbe : Form
                 return;
             }
             string available = w.Observe();
+            if(available.Contains(Desktop.Encode("沙丘笔记")) || available.Contains("text:"))throw new Exception("unapproved item or text");
+            WindowTarget list=new WindowTarget(main);
+            list.ReadText=true;
+            list.AllowTarget("scrollBottom","文章");
+            list.AllowTarget("scrollTop","文章");
+            list.AllowTarget("item","星河札记");
+            list.AllowTarget("item","沙丘笔记");
+            list.AllowTarget("openNode","参考资料");
+            list.AllowTarget("closeNode","参考资料");
+            list.AllowTarget("tab","忽略");
+            string labels=list.Observe();
+            if(!labels.Contains("text:") || labels.Contains(Desktop.Encode("未批准的项目")))throw new Exception("label boundary");
+            if(Encoding.UTF8.GetString(Convert.FromBase64String(labels.Split(new string[] {"text:"},StringSplitOptions.None)[1])).Contains("private old entry"))throw new Exception("input disclosed");
+            if(labels.Contains(Desktop.Encode("星河札记")))throw new Exception("offscreen item visible");
+            string bottom=list.Perform(Pick(labels,"文章"),"");
+            string end=list.Perform(Pick(bottom,"星河札记"),"");
+            Invoke(new MethodInvoker(delegate{
+                if(choices.TopIndex==0 || choices.SelectedIndex!=10)throw new Exception("last row not selected");
+            }));
+            string top=list.Perform(Pick(end,"文章"),"");
+            string selected=list.Perform(Pick(top,"沙丘笔记"),"");
+            string expanded=list.Perform(Pick(selected,"参考资料"),"");
+            Invoke(new MethodInvoker(delegate{
+                if(choices.SelectedIndex!=1 || !folders.Nodes[0].IsExpanded)throw new Exception("node state");
+            }));
+            string collapsed=list.Perform(Pick(expanded,"参考资料"),"");
+            list.Perform(Pick(collapsed,"忽略"),"");
+            Invoke(new MethodInvoker(delegate{
+                if(folders.Nodes[0].IsExpanded || tabs.SelectedIndex!=2)throw new Exception("toggle");
+                tabs.SelectedIndex=0;
+                choices.SelectedIndex=0;
+            }));
+            available=w.Observe();
             if(available.Contains(Desktop.Encode("主题")) || available.Contains(Desktop.Encode("忽略")) ||
                available.Contains(Desktop.Encode("private old entry"))) throw new Exception("foreign data disclosed");
             string switched = w.Perform(Pick(available,"详情"),"");

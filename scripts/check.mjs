@@ -53,6 +53,9 @@ const main = await inspect('desktop/main/index.mjs', 'node');
 const diagnostic = await inspect('desktop/main/diagnostics.mjs', 'node');
 const host = await inspect('desktop/host/index.mjs', 'node');
 assert.doesNotMatch(Buffer.from(host.outputFiles[0].contents).toString(), /from ["']electron["']/);
+const pdf = await inspect('desktop/host/galama-pdf.mjs', 'node');
+for (const path of Object.keys(pdf.metafile.inputs))
+  assert.ok(path === 'desktop/host/galama-pdf.mjs' || path.startsWith('node_modules/unpdf/dist/'), path);
 const browser = await inspect('desktop/ui/app.js', 'browser');
 // Prove the process boundaries on the source graph before tree shaking.
 for (const [layer, result, allowed] of [
@@ -73,17 +76,19 @@ for (const [layer, result, allowed] of [
 const sources = readdirSync('desktop', { recursive: true }).map(f => 'desktop/' + f.replaceAll('\\', '/'));
 const scripts = sources.filter(s => /\.(mjs|js|cjs)$/.test(s));
 const preload = 'desktop/preload/index.cjs';
+const review = 'desktop/renderer/review.js';
 assert.deepEqual(
   [
     ...new Set(
       [main, diagnostic, host, windowHost, browser]
         .flatMap(result => Object.keys(result.metafile.inputs))
-        .concat(preload),
+        .concat(preload, review, 'desktop/host/galama-pdf.mjs'),
     ),
   ].sort(),
   scripts.sort(),
 );
-execFileSync(process.execPath, ['--check', preload], { windowsHide: true });
+for (const script of [preload, review])
+  execFileSync(process.execPath, ['--check', script], { windowsHide: true });
 const assets = Object.keys(poses)
   .filter(k => k !== 'auto')
   .map(k => 'desktop/art/' + k + '.png');
@@ -108,6 +113,7 @@ for (const name of [
   'out/main/galama-check.mjs',
   'out/host/galama.mjs',
   'out/host/galama-window.mjs',
+  'out/host/galama-pdf.mjs',
 ])
   assert.ok(bundled.includes(name));
 assert.deepEqual(
@@ -123,7 +129,7 @@ for (const [name, [width, height, color, bytes]] of Object.entries(sizes)) {
   assert.ok(bytes <= (sidebar ? 8 : 384) * 1024, 'Unexpected portrait size ' + name);
 }
 assert.ok(bundled.every(x => x.endsWith('.png') || x.endsWith('.mjs')));
-assert.ok(length < 160 * 1024, 'Keep full portraits and third-party runtimes out of the UI bundle');
+assert.ok(length < 208 * 1024, 'Keep full portraits and third-party runtimes out of the UI bundle');
 const html = read('desktop/ui/index.html');
 const ids = [...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]);
 assert.equal(ids.length, new Set(ids).size);

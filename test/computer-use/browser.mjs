@@ -23,6 +23,8 @@ app.whenReady().then(async () => {
   const live = process.argv.includes('--live');
   const calls = [];
   const search = process.argv.includes('--search');
+  const tabs = process.argv.includes('--tabs');
+  const history = process.argv.includes('--history');
   const luna = live
     ? new Luna(apiKey, { onUsage: r => calls.push(r.model) })
     : {
@@ -57,8 +59,22 @@ app.whenReady().then(async () => {
           return { output: JSON.stringify({ action: 'done', summary: 'floor() 向下取整。', quote }) };
         },
       };
+  if (live && process.argv.includes('--inspect-choices')) {
+    const request = luna.request.bind(luna);
+    luna.request = async (req, ...more) => {
+      const { options, remaining } = JSON.parse(req.input);
+      const r = await request(req, ...more);
+      const { action, option } = JSON.parse(r.output);
+      console.log(
+        'Observation',
+        JSON.stringify([remaining.named?.[0], options?.length, options?.[0], action, option]),
+      );
+      return r;
+    };
+  }
   try {
-    const url = search ? 'https://www.python.org/' : 'https://docs.python.org/3.13/library/';
+    const docs = 'https://docs.python.org/3.13/library/';
+    const url = search ? 'https://www.python.org/' : tabs ? docs + 'math.html' : docs;
     const payload = {
       kind: 'computer',
       target: 'browser',
@@ -69,6 +85,23 @@ app.whenReady().then(async () => {
         : '请依次执行两个点击。先点 math — Mathematical functions 链接，再点该页的 floor(x) 页内链接定位到该函数，然后说明用途并引用一句原文。',
     };
     const surfaces = webSurfaces({ BaseWindow, WebContentsView, session });
+    if (tabs) {
+      assert.ok(live);
+      payload.pages = [url, docs + 'statistics.html'];
+      payload.goal =
+        '分别打开 ' +
+        url +
+        ' 和 ' +
+        payload.pages[1] +
+        ' ，在第二页滚动到页底，再滚动到页首，切回第一个标签页，页内查找「Mathematical functions」。请对比这两页各自介绍的 Python 模块，用两个英文模块名并引用当前页原文。';
+    }
+    if (history) {
+      assert.ok(live);
+      payload.goal =
+        '在 ' +
+        url +
+        ' 点击「math — Mathematical functions」，再返回上一页，浏览器前进，最后页内查找「Return the floor of x」，引用这一句，说明对应函数。';
+    }
     const engine = {
       previews: new Previews(),
       luna,
@@ -119,7 +152,24 @@ app.whenReady().then(async () => {
     assert.deepEqual(await engine.previews.pull(ref, current), { hidden: true });
     assert.equal(BaseWindow.getAllWindows().length, 0);
     console.log('PASS distinct live browser frames', frames.size, 'and disposal');
-    if (search) {
+    if (tabs) {
+      assert.deepEqual(
+        result.links.map(x => x.url),
+        payload.pages,
+      );
+      assert.match(
+        result.summary,
+        /已打开标签页 2[\s\S]*已滚动到页底[\s\S]*已滚动到页首[\s\S]*已切回标签页 1[\s\S]*已在本页找到/,
+      );
+      assert.match(result.headline, /statistics/i);
+      assert.match(result.headline, /math/i);
+      assert.ok(result.quote);
+      console.log('PASS two retained tabs, scroll both ways, return, text lookup and citation', calls);
+    } else if (history) {
+      assert.match(result.summary, /已后退[\s\S]*已前进[\s\S]*已在本页找到/);
+      assert.match(result.quote, /floor of x/i);
+      console.log('PASS back and forward re-validated against current origin', calls);
+    } else if (search) {
       assert.deepEqual(
         result.links.map(link => link.url),
         [url, url + 'search/?q=Django'],
