@@ -1,5 +1,6 @@
 import {
   app,
+  BaseWindow,
   BrowserWindow,
   nativeImage,
   ipcMain,
@@ -26,7 +27,7 @@ const dir = join(root, 'data'),
   base = dirname(fileURLToPath(import.meta.url));
 const legacy = join(user, 'ZCode-Win7', '.zcode', 'cli', 'plugins', 'data', 'galama@galama-community');
 const resources = process.resourcesPath;
-const surfaces = webSurfaces({ WebContentsView, session });
+const surfaces = webSurfaces({ BaseWindow, WebContentsView, session });
 // Runs inside ZCode Desktop's main process. ZCode owns the app lifecycle,
 // data profile, menu, shell windows and tray.
 const hostEntry = pathToFileURL(join(base, '../renderer/index.html')).href;
@@ -215,6 +216,12 @@ async function command(input, win) {
   requester = win;
   input.windowId = win.id;
   const a = input.action;
+  if (a === 'frame') {
+    const active = () => live(win) && visible.has(win.id) && win.isVisible() && !win.isMinimized();
+    if (!active()) return { hidden: true };
+    const frame = await client.call('act', input);
+    return active() ? frame : { hidden: true };
+  }
   if (a === 'portraits') return portraits();
   if (a === 'seen' && (!win.isFocused() || !visible.has(win.id))) return false;
   if (a === 'attach') return device.attach(input.space);

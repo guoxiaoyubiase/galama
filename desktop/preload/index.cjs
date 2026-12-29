@@ -166,9 +166,17 @@
       if (!Number.isSafeInteger(id) || !['action', 'image'].includes(name)) return;
       try {
         if (name === 'action' && input.action === 'connect') input.startAt = view.dataset.project || '';
+        if (name === 'action' && input.action === 'frame' && (mini || !active())) {
+          channel.postMessage({ id, ok: true, value: { hidden: true } });
+          return;
+        }
         const snapshot = name === 'action' && input.action === 'snapshot';
         if (snapshot) input.mini = mini;
         const result = await ipcRenderer.invoke('galama:' + name, input);
+        if (name === 'action' && input.action === 'frame' && (channel !== port || !active())) {
+          channel.postMessage({ id, ok: true, value: { hidden: true } });
+          return;
+        }
         if (snapshot && result.ok && requested && !mini) {
           result.value.openDetail = requested;
           requested = null;

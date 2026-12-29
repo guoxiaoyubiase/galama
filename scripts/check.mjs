@@ -3,12 +3,24 @@ import './core.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { poses } from '../desktop/shared/labels.mjs';
 const read = path => readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
 const manifest = JSON.parse(read('package.json'));
 assert.equal(manifest.name, 'galama');
+const skydive = 'desktop/vendor/miniskydive/';
+const upstream = JSON.parse(read(skydive + 'sources.json'));
+for (const path of ['runtime.py', 'runtime.js', 'LICENSE']) {
+  assert.equal(
+    createHash('sha256')
+      .update(read(skydive + path))
+      .digest('hex'),
+    upstream.files[path],
+    'MiniSkydive source changed. Regenerate with scripts/skydive.py --write.',
+  );
+}
 for (const part of ['LICENSE', 'croner.js']) {
   const dist = part === 'LICENSE' ? '' : 'dist/';
   assert.equal(read('desktop/vendor/croner/' + part), read('node_modules/croner/' + dist + part));
@@ -112,6 +124,8 @@ assert.doesNotMatch(
   /new BrowserWindow\b|navigator\.mediaDevices|new AudioContext|speechSynthesis|webContents\.executeJavaScriptInIsolatedWorld/,
 );
 assert.match(read(preload), /allow-scripts/);
+assert.doesNotMatch(read('desktop/native/Control.cs'), /CopyFromScreen|GetDesktopWindow|GetWindowDC|BitBlt/);
+assert.doesNotMatch(app, /\b(?:desktopCapturer|MediaRecorder|getDisplayMedia)\b/);
 assert.doesNotMatch(read(preload), /allow-same-origin|allow-popups/);
 assert.doesNotMatch(read('desktop/ui/index.html'), /\son[a-z]+=\s*"/);
 console.log(

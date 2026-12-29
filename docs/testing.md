@@ -1,15 +1,25 @@
-# Galama 0.4.1 验收与复测
+# Galama 0.5.0 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-## 实际结果
+## 0.5.0 的双工与视频测试
+
+- 用同一个 WinForms 程序运行 .NET 3.5 和 4.x 测试。把独立进程创建的窗口作为目标，拒绝同名、部分标题、取消授权和过期控件。比较输入前后的 JPEG 字节并回读原控件。隐藏窗口后检查只返回无画面状态，恢复后重新取帧。让目标进程故意停顿 3 秒，验证超时、恢复、停止和单个未完成请求的上限。
+- 打包版在主对话调用真实 `gpt-6-luna`。切换到「详情」并填写标题后发文字暂停。改口后勾选、取消勾选、选中方向、填写内容并点击预览。独立读取测试进程的字段、选择状态和点击次数，确认 7 步真实生效，原目标不再执行。
+- 让 `@browser-use` 在 Python 官网从 Flask 改搜 Django。先核对站内搜索的输入值、同站 GET 地址和搜索结果，再定位 Results 并核实原文。另测 Python 文档跳转、页内链接与只读浏览。检查多帧内容随操作变化，浏览器销毁后旧标识无法取帧。
+- 在 ZCode 页面核对视频轨有效、音轨为零、画面非空、放大、还原、收起、窄布局、跳转页面后重连、结束时停止轨道并擦除画布。收起实况不影响文字控制。验证模型请求、对话快照和任务记录不包含画面。普通 ZCode 的七张业务表行数不变。
+- 复核 MiniSkydive 的文字替换、暂停、终止事件，逐项比较 3,280 条循环检测序列。原始版本、编译器和 SHA-256 见[清单](../desktop/vendor/miniskydive/sources.json)。本地有该版本上游源码时可执行 `python test/computer-use/skydive.py <MiniSkydive源码目录>`。安装 Transcrypt 3.9.5 后可用 `python scripts/skydive.py` 检查生成结果。常规构建只校验和打包已签入的版本。
+
+## 其他验收记录
+
+下表保留历次版本的专项测试。面向 0.5.0 的新验收见上节，历次在线专项不代表每次发版都重跑全部付费场景。
 
 | 范围 | 检查内容 |
 | --- | --- |
-| 构建 | 核对上游 TypeScript、生成结果、70 个运行时源文件的引用关系和 6 张形象。检查 UI、主进程、后台、Window Host 的导入边界 |
-| 本机回归 | 121 项通过。包括 20 项排队、目录冲突、取消、审批、重复派发、跨事项隔离、过期证据、定时去重、记忆和写回冲突 |
+| 构建 | 核对上游 TypeScript、生成结果、77 个运行时源文件的引用关系和 6 张形象。检查 UI、主进程、后台、Window Host 的导入边界 |
+| 本机回归 | 132 项通过。包括 20 项排队、目录冲突、取消、审批、重复派发、跨事项隔离、过期证据、定时去重、记忆和写回冲突 |
 | 升级 | 从 0.3.0 源码创建包含两段历史、记忆、文件、提醒和未完成工作的临时数据库，核对升级、备份和再次启动 |
 | 桌面及恢复 | 已运行任务期间再次用快捷方式进入，保留窗口、后台进程和草稿。页面重载仍用同一进程。主动终止测试用后台后恢复连接与项目服务 |
 | 普通 ZCode 数据 | 各次桌面验收比较 `session`、`message`、`session_input`、`session_entry`、`tasks`、`projects` 和 `session_creation_commands`，前后行数相同。核对顶层窗口未增加、旧插件未挂载 |
@@ -48,8 +58,9 @@ npm.cmd run check
 npm.cmd test
 python test/computer-use/documents.py -v
 node test/computer-use/native.mjs
+node test/computer-use/selection.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.4.1-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.5.0-x64').Path
 node test/provider.mjs
 node test/zcode.accept.mjs --history --materials --native --policy --pairing --catalog --chief --pet --recovery --wide --shortcut
 & (Join-Path $env:GALAMA_TEST_RUNTIME 'Check.cmd')
@@ -78,6 +89,11 @@ foreach ($scenario in 'verdict','remote','handoff','cross','reports','reread') {
     if ($LASTEXITCODE) { throw "Failed $scenario" }
 }
 node test/computer-use/window.mjs --live
+node test/computer-use/window.mjs --live --steer
+node test/zcode.accept.mjs --live --direct-window --policy
+node test/zcode.accept.mjs --live --duplex --policy
+node test/zcode.accept.mjs --live --direct-window --stream-stop --policy
+node test/zcode.accept.mjs --live --duplex --stream-stop --policy
 node test/zcode.accept.mjs --live --interact --policy --wide --shortcut
 node test/zcode.accept.mjs --live --chief --policy --catalog --wide --shortcut --reopen --pet --recovery
 node test/zcode.accept.mjs --live --skills --catalog --wide --shortcut
@@ -86,7 +102,7 @@ node test/zcode.accept.mjs --live --browse
 node test/zcode.accept.mjs --live --work --shortcut --wide
 ```
 
-要单独复测浏览器，用独立的 Electron 44 可执行程序执行 `electron.exe test/computer-use/browser.mjs --live`。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
+要单独复测浏览器，用独立的 Electron 44 可执行程序执行 `electron.exe test/computer-use/browser.mjs --live`，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
 ## 验证边界
 

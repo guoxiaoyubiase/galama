@@ -13,7 +13,7 @@ export function webSurfaces(context) {
     entry.controller.abort();
     await entry.surface?.dispose();
   }
-  async function web({ id, kind, request, url, index }, signal) {
+  async function web({ id, kind, request, url, index, since }, signal) {
     if (kind === 'close') return dispose(id);
     signal.throwIfAborted();
     const cancel = () => {
@@ -43,9 +43,17 @@ export function webSurfaces(context) {
       }
       const entry = views.get(id);
       ensure(entry?.surface, '浏览页面已关闭。');
+      if (kind === 'frame' && entry.surface.frame) return entry.surface.frame(since);
       if (kind === 'page' && entry.kind === 'read') {
         const current = await entry.surface.navigate(url);
-        return { current, article: await entry.surface.article() };
+        const article = await entry.surface.article();
+        if (article?.body?.length >= 24) entry.surface.expose();
+        return { current, article };
+      }
+      if (kind === 'observe' && entry.kind === 'interactive') {
+        ensure(typeof request?.goal === 'string' && request.goal.length <= 1400, '操作目标无效。');
+        entry.view = await entry.surface.observe(request.goal, true);
+        return { view: entry.view };
       }
       ensure(
         kind === 'use' && entry.kind === 'interactive' && Number.isSafeInteger(index) && index >= 0,

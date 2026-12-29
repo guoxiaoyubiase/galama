@@ -541,7 +541,7 @@ export class Store {
         pending &&
         this.last(job.space) !== pending.n &&
         !meta.folded &&
-        ['assignment', 'research', 'browse', 'compose'].includes(job.kind)
+        ['assignment', 'research', 'browse', 'compose', 'computer'].includes(job.kind)
       ) {
         this.run('DELETE FROM unread WHERE n=?', pending.n);
         this.run(

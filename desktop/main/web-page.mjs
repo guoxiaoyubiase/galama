@@ -22,6 +22,8 @@ export const routable = value => {
   return isIP(value) === 6 && /^[23]/.test(value) && !/^2001:db8:/i.test(value);
 };
 const extract = String.raw`(()=>{
+  if(document.querySelector('input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]'))
+    return {title:'',body:'',links:[]};
   const body=document.querySelector('main,[role=main],article,.document')||document.body;
   const page=(body?.innerText||'').replace(/[ \t]+/g,' ').replace(/\n{3,}/g,'\n\n').trim();
   const links=[];
@@ -35,7 +37,12 @@ const extract = String.raw`(()=>{
 })()`;
 // Both reading and interactive inspection share one restricted, disposable
 // browser policy. No frame inherits cookies, credentials or a host preload.
-export async function openPublic({ WebContentsView, session }, request, signal, validate = publicPage) {
+export async function openPublic(
+  { BaseWindow, WebContentsView, session },
+  request,
+  signal,
+  validate = publicPage,
+) {
   const url = validate(request.url),
     { origin, hostname } = new URL(url);
   const site = await lookup(hostname, { all: true }).catch(() => []);
@@ -50,7 +57,12 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
     try {
       if (req.method === 'GET' && new URL(req.url).origin === origin) {
         if (req.resourceType === 'mainFrame') allowed = !!validate(req.url, origin);
-        else allowed = ['stylesheet', 'font'].includes(req.resourceType) && !new URL(req.url).search;
+        else
+          allowed =
+            (['stylesheet', 'font'].includes(req.resourceType) ||
+              (req.resourceType === 'image' &&
+                /\.(?:png|jpe?g|webp|gif|ico|svg)$/i.test(new URL(req.url).pathname))) &&
+            !new URL(req.url).search;
       }
     } catch {
       /* Block unsupported requests. */
@@ -68,13 +80,14 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
     for (const name of Object.keys(headers))
       if (/^(Set-Cookie|Refresh|Link)$/i.test(name)) delete headers[name];
     const policy =
-      "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
+      "default-src 'none'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'";
     if (details.resourceType === 'mainFrame') headers['Content-Security-Policy'] = [policy];
     cb({ responseHeaders: headers });
   });
   const view = new WebContentsView({
     webPreferences: {
       session: context,
+      offscreen: true,
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -86,8 +99,44 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
       spellcheck: false,
     },
   });
-  view.setBounds({ x: 0, y: 0, width: 1050, height: 780 });
   const web = view.webContents;
+  const size = { width: 1050, height: 780 };
+  let owner,
+    painted,
+    sequence = 0,
+    ready = false,
+    idle;
+  function rest() {
+    clearTimeout(idle);
+    painted = undefined;
+    if (!web.isDestroyed() && web.isPainting()) web.stopPainting();
+  }
+  try {
+    // Chromium needs a native size for offscreen paint. No preload, focus,
+    // taskbar entry or visible window. Only the public WebContentsView paints.
+    owner = new BaseWindow({
+      ...size,
+      useContentSize: true,
+      show: false,
+      frame: false,
+      skipTaskbar: true,
+      focusable: false,
+    });
+    owner.contentView.addChildView(view);
+    web.setFrameRate(12);
+    web.on('paint', (_event, _dirty, image) => {
+      if (ready && !image.isEmpty()) {
+        painted = image;
+        sequence++;
+      }
+    });
+    rest();
+  } catch (error) {
+    if (!web.isDestroyed()) web.close({ waitForBeforeUnload: false });
+    if (owner && !owner.isDestroyed()) owner.destroy();
+    throw error;
+  }
+  view.setBounds({ x: 0, y: 0, ...size });
   web.setWindowOpenHandler(() => ({ action: 'deny' }));
   web.on('will-attach-webview', e => e.preventDefault());
   web.on('will-navigate', e => e.preventDefault());
@@ -99,7 +148,10 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
   const close = () => {
     // Keep the detached view itself alive until the work completes. Holding
     // only webContents can let Electron reclaim the owner between steps.
+    ready = false;
+    rest();
     if (!view.webContents.isDestroyed()) web.close({ waitForBeforeUnload: false });
+    if (owner && !owner.isDestroyed()) owner.destroy();
   };
   signal.addEventListener('abort', close, { once: true });
   async function bounded(operation, ms) {
@@ -126,6 +178,25 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
     url,
     origin,
     hostname,
+    expose() {
+      if (ready || web.isDestroyed()) return;
+      ready = true;
+    },
+    frame(since) {
+      if (!ready || web.isDestroyed()) return { waiting: true };
+      clearTimeout(idle);
+      idle = setTimeout(rest, 900);
+      if (!web.isPainting()) web.startPainting();
+      if (!painted) {
+        web.invalidate();
+        return { waiting: true };
+      }
+      if (since === sequence) return { same: true };
+      const image =
+        painted.getSize().width > 1200 ? painted.resize({ width: 1200, quality: 'good' }) : painted;
+      const bytes = image.toJPEG(80);
+      return bytes.length && bytes.length < 1024 * 1024 ? { sequence, bytes } : { unavailable: true };
+    },
     article() {
       return this.inspect(extract);
     },
@@ -135,6 +206,8 @@ export async function openPublic({ WebContentsView, session }, request, signal, 
     async navigate(next) {
       signal.throwIfAborted();
       const destination = validate(next, origin);
+      ready = false;
+      rest();
       try {
         await bounded(() => web.loadURL(destination), 24000);
       } catch {

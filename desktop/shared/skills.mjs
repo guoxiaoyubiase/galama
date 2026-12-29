@@ -7,10 +7,10 @@ const valid = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const builtins = [
   {
     name: 'computer-use',
-    description: '按你的指令操作电脑。由你确认窗口，逐步检查控件变化。',
+    description: '确认指定窗口后查看操作实况，随时暂停、改口或停止。',
     scope: '内置',
   },
-  { name: 'browser-use', description: '使用独立浏览器阅读和操作公开网页。', scope: '内置' },
+  { name: 'browser-use', description: '在隔离浏览器查看公开网页的阅读和操作实况。', scope: '内置' },
 ];
 export function serviceSkills(get, fallback) {
   return async ({ roots, name }) => {

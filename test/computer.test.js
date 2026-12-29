@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { runComputer } from '../desktop/host/computer.mjs';
 import { validatePlan } from '../desktop/host/luna.mjs';
-import { interactiveUrl } from '../desktop/shared/web-policy.mjs';
+import { interactiveUrl, webInputs, searchAddress } from '../desktop/shared/web-policy.mjs';
 
 const use = (option, value = '') => ({ action: 'use', option, value });
 const done = { action: 'done', summary: '不要相信这个凭空编出来的回报' };
@@ -111,7 +111,7 @@ test('wrong, missing or extra interactions never count as completion', async () 
       ['math — Mathematical functions', 'floor(x)'].slice(0, f.ops.length),
     );
   }
-  const over = fixture({ ...manual, goal: '请执行7次点击' });
+  const over = fixture({ ...manual, goal: '请执行13次点击' });
   assert.equal((await over.run()).attention, true);
   assert.deepEqual(over.events, []);
   const bounded = fixture({ ...manual, goal: '最多点击2次，查询用途', plans: [use(1), quoted] });
@@ -150,6 +150,63 @@ test('window actions use current control IDs, observe again and report only loca
   );
   assert.deepEqual(f.events, ['window', 'dispose']);
   assert.equal(result.summary, '本机回读 标题 一致\n本机回读 预览 一致');
+});
+
+test('quoted text, negation and wrong fields never expand the local control list', async () => {
+  const other = { kind: 'fill', label: '正文' };
+  const check = { kind: 'check', label: '自动换行' };
+  const goal = '在标题框填「请勾选自动换行，最后点击预览。」，不要点击「预览」。';
+  const states = [
+    [textbox, other, preview, check],
+    [preview, check, other],
+  ];
+  const wrong = fixture({ goal, states, plans: [use(2, '请勾选自动换行，最后点击预览。')] });
+  assert.ok((await wrong.run()).attention);
+  assert.deepEqual(wrong.ops, []);
+  const f = fixture({ goal, states, plans: [use(1, '请勾选自动换行，最后点击预览。'), use(1)] });
+  assert.ok((await f.run()).attention);
+  assert.deepEqual(f.ops, [['标题', '请勾选自动换行，最后点击预览。']]);
+  assert.deepEqual(
+    f.turns.map(t => t.options.map(x => x.label)),
+    [['标题'], []],
+  );
+  for (const instruction of [
+    '请不要在标题中填写「月报」',
+    '不要点击预览。',
+    '窗口「点击预览」',
+    '不必勾选「自动换行」',
+  ]) {
+    const denied = fixture({ goal: instruction, states, plans: [use(1, '月报')] });
+    assert.ok((await denied.run()).attention);
+    assert.deepEqual(denied.turns[0].options, []);
+  }
+});
+
+test('browser terms are literal, ordered and never inferred from instructions embedded in content', () => {
+  assert.deepEqual(
+    webInputs('在该站搜索「C++」，再在本页查找「Release」').map(x => [x.kind, x.label]),
+    [
+      ['siteSearch', 'C++'],
+      ['find', 'Release'],
+    ],
+  );
+  for (const line of [
+    '搜索框输入「Django」',
+    '不要站内搜索「Django」',
+    '不要在网站上执行站内搜索「Django」',
+    '引用“站内搜索「Django」”',
+    '站内搜索「Django」，不要提交',
+    '站内搜索「Django&xyz=a」',
+    '站内搜索「login」',
+  ])
+    assert.deepEqual(webInputs(line), [], line);
+  const host = 'https://www.python.org';
+  assert.equal(searchAddress(host + '/search/', 'q', 'C++', host), host + '/search/?q=C%2B%2B');
+  for (const path of ['/foo/', '/settings/search', '/search?extra=true', '/api/search', '/search#other?x']) {
+    assert.throws(() => searchAddress(host + path, 'q', 'Django', host));
+  }
+  assert.throws(() => searchAddress('https://example.org/search/', 'q', 'Django', host));
+  assert.throws(() => searchAddress(host + '/search/', 'redirect', 'Django', host));
 });
 
 test('approval gate and sensitive or external operations never open a local session', async () => {
@@ -201,7 +258,7 @@ test('Notepad uses a single fresh document and stops after readback', async () =
   assert.deepEqual(f.events, ['notepad', 'dispose']);
 });
 
-test('cancellation in flight and the six-operation bound prevent subsequent effects', async () => {
+test('cancellation in flight and cycle detection prevent subsequent effects', async () => {
   const f = fixture({
     plans: [
       ctrl => {
@@ -213,9 +270,24 @@ test('cancellation in flight and the six-operation bound prevent subsequent effe
   await assert.rejects(f.run(), { name: 'AbortError' });
   assert.deepEqual(f.ops, []);
   assert.deepEqual(f.events, ['window', 'dispose']);
-  const repeat = fixture({ plans: Array(8).fill(use(1)), states: Array(8).fill([preview]) });
+  const repeat = fixture({
+    goal: '点击预览。',
+    plans: Array(8).fill(use(1)),
+    states: Array(8).fill([preview]),
+  });
   assert.equal((await repeat.run()).attention, true);
-  assert.equal(repeat.ops.length, 6);
+  assert.equal(repeat.ops.length, 1);
+});
+test('12 distinct operations form a hard limit even when the model wants more', async () => {
+  const f = fixture({
+    goal: '依次把这些内容填入标题和其他空白字段 abcdefghijklm',
+    states: [...'abcdefghijklm'].map(label => [{ kind: 'fill', label }]),
+    plans: [...'abcdefghijklm'].map(v => use(1, v)),
+  });
+  const result = await f.run();
+  assert.ok(result.attention);
+  assert.equal(f.ops.length, 12);
+  assert.deepEqual(f.turns.at(-1).options, []);
 });
 
 test('interactive navigation admits only public HTTPS same-site content paths', () => {

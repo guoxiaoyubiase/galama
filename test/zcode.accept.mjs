@@ -571,6 +571,17 @@ async function revision() {
   console.log('PASS cited an earlier same-name Markdown delivery after editing it');
 }
 
+const resize = (width, height) =>
+  app.evaluate(
+    ({ BrowserWindow }, [w, h]) => {
+      const win = BrowserWindow.getAllWindows().find(win =>
+        win.webContents.getURL().includes('/renderer/index.html'),
+      );
+      win.setContentSize(w, h);
+    },
+    [width, height],
+  );
+
 async function layout() {
   const check = async where => {
     const overflow = await where
@@ -586,16 +597,6 @@ async function layout() {
       );
     assert.deepEqual(overflow, []);
   };
-  const resize = (width, height) =>
-    app.evaluate(
-      ({ BrowserWindow }, [w, h]) => {
-        const win = BrowserWindow.getAllWindows().find(win =>
-          win.webContents.getURL().includes('/renderer/index.html'),
-        );
-        win.setContentSize(w, h);
-      },
-      [width, height],
-    );
   await check(frame);
   await resize(1000, 690);
   await sleep(350);
@@ -795,6 +796,247 @@ async function pet() {
   await frame.locator('#send svg').waitFor();
   console.log('PASS optional PET, same composer, return to main view and hide');
 }
+async function playing(name, exercise = false) {
+  const box = frame.locator('#screen');
+  const media = box.locator('video');
+  await media.waitFor({ timeout: 22000 });
+  const status = await media.evaluate(v => ({
+    playing: !v.paused && v.readyState >= 2,
+    width: v.videoWidth,
+    height: v.videoHeight,
+    tracks: v.srcObject.getVideoTracks().length,
+    audio: v.srcObject.getAudioTracks().length,
+    frames: Number(v.closest('section').dataset.frames),
+  }));
+  assert.ok(status.playing && status.width > 320 && status.height > 120);
+  assert.equal(status.tracks, 1);
+  assert.equal(status.audio, 0);
+  assert.ok(status.frames > 0);
+  console.log('PASS real local video', name, status);
+  await shoot(name);
+  if (exercise) {
+    const before = await media.boundingBox();
+    await button(box, '放大画面').click();
+    assert.ok((await media.boundingBox()).height > before.height);
+    await shoot(name + '-expanded');
+    await button(box, '还原画面').click();
+    await button(box, '收起画面').click();
+    assert.ok(await media.isHidden());
+    assert.ok(
+      await box.evaluate(n => !n.querySelector('video').srcObject && !n.querySelector('canvas').width),
+    );
+    await button(box, '展开画面').click();
+    await media.waitFor({ timeout: 10000 });
+  }
+}
+async function videoCleared() {
+  await frame.locator('#screen').waitFor({ state: 'hidden' });
+  assert.ok(
+    await frame
+      .locator('#screen')
+      .evaluate(n => !n.querySelector('video').srcObject && !n.querySelector('canvas').width),
+  );
+}
+async function reconnectVideo(name) {
+  const box = frame.locator('#screen');
+  await resize(934, 628);
+  await frame.locator('#profile').waitFor();
+  await button(box, '放大画面').click();
+  await playing(name + '-narrow');
+  assert.ok(
+    await box.evaluate(el => {
+      const bottom = el.ownerDocument.querySelector('#bottom');
+      return (
+        bottom.getBoundingClientRect().bottom <= innerHeight + 1 &&
+        [el, bottom, el.querySelector('.videoHead')].every(n => n.scrollWidth <= n.clientWidth + 1)
+      );
+    }),
+  );
+  await page.getByTestId('plugin-store-sidebar-open').click();
+  await page.getByTestId('galama-desktop-main').waitFor({ state: 'hidden' });
+  await sleep(1300);
+  await resize(1260, 816);
+  await nav.click();
+  await button(frame.locator('#operation'), '继续').waitFor();
+  await playing(name + '-restored');
+  console.log('PASS narrow live playback and reconnect to the paused session');
+}
+async function duplexWindow() {
+  const { probe } = await import('./computer-use/probe.mjs');
+  const win = await probe();
+  try {
+    const bar = frame.locator('#operation');
+    const initial = ['', '', 0, 0, 0, 1, 0];
+    assert.deepEqual(await win.read(), initial);
+    await send(
+      '@computer-use 在窗口「' +
+        win.name +
+        '」里先切换到「详情」标签页，然后在标题框填写「下周计划」，内容框填写「旧目标」，最后点击「预览」。',
+    );
+    const card = frame.locator('.workCard').last();
+    await card.waitFor({ timeout: 65000 });
+    assert.match(await card.innerText(), /完整等于/);
+    await button(card, '确认执行').click();
+    await bar.locator('.opCandidate').waitFor({ timeout: 24000 });
+    const target = await bar.innerText();
+    assert.ok(target.includes(win.name) && target.includes('WindowProbe'));
+    assert.deepEqual(await win.read(), initial);
+    await shoot('control-window-confirm');
+    assert.ok(await frame.locator('#screen').isHidden());
+    await button(bar, '允许此窗口').click();
+    await playing('control-before');
+    await bar.getByText('电脑操作 · 已核实 2 步', { exact: true }).waitFor({ timeout: 70000 });
+    const area = frame.locator('#text');
+    await area.fill('暂停');
+    await area.press('Enter');
+    await button(bar, '继续').waitFor();
+    assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
+    await playing('control-realtime', true);
+    if (flag('stream-stop')) {
+      await reconnectVideo('window');
+      await win.paint('BLANK');
+      await frame
+        .locator('#screen')
+        .getByText(/暂时无法读取/)
+        .waitFor({ timeout: 6000 });
+      assert.ok(await frame.locator('#screen video').isHidden());
+      await shoot('window-withheld');
+      await win.paint('NORMAL');
+      await playing('window-returned');
+      await win.paint('SLOW');
+      await win.capturing();
+      await sleep(220);
+      const start = Date.now();
+      await button(bar, '停止').click();
+      await videoCleared();
+      const elapsed = Date.now() - start;
+      assert.ok(elapsed < 2200, 'a capture should not block Stop');
+      assert.match(await settled(), /已停止.*2 步/);
+      assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
+      console.log('PASS hidden, restored and stopped during stalled native capture', elapsed, 'ms');
+      return;
+    }
+    await bar.locator('.opInfo').click();
+    const info = frame.locator('.opView');
+    await info.waitFor();
+    assert.match(await info.innerText(), /已核实 · 2/);
+    assert.match(await info.innerText(), /填写 · 内容/);
+    assert.doesNotMatch(await info.innerText(), /勾选 · 区分大小写/);
+    assert.doesNotMatch(await info.innerText(), /private old entry|同步数据/);
+    await shoot('control-paused');
+    await send(
+      '改为勾选「区分大小写」，取消勾选「自动换行」，选中「向下」，在内容框填写「核对新目标」，最后点击「预览」。',
+    );
+    const summary = await settled();
+    await videoCleared();
+    await shoot('control-delivered');
+    assert.match(
+      summary,
+      /已切换到「详情」[\s\S]*已勾选「区分大小写」[\s\S]*已取消勾选「自动换行」[\s\S]*已选中「向下」[\s\S]*已点击「预览」/,
+    );
+    assert.deepEqual(await win.read(), ['下周计划', '核对新目标', 1, 1, 1, 0, 1]);
+    assert.ok(
+      await frame
+        .locator('.msg')
+        .last()
+        .evaluate(n => n.classList.contains('assistant')),
+    );
+    console.log(
+      'PASS exact approved target, pause after 2 steps, text change, 7 verified native effects and external WinForms state',
+    );
+  } finally {
+    await win.close();
+  }
+}
+async function duplexWeb() {
+  const sheet = frame.locator('#sheet'),
+    liveBar = frame.locator('#operation'),
+    area = frame.locator('#text');
+  for (const [name, skill] of [
+    ['操作电脑', 'computer-use'],
+    ['操作网页', 'browser-use'],
+  ]) {
+    await frame.locator('#plus').click();
+    await sheet.getByText(name, { exact: true }).click();
+    await sheet.waitFor({ state: 'hidden' });
+    assert.equal(await area.inputValue(), '@' + skill + ' ');
+    await area.fill('');
+  }
+  const goal =
+    '@browser-use 在 https://www.python.org/ 站内搜索「Flask」，在结果页执行页内查找「Results」，最后引用一句结果原文。';
+  await send(goal);
+  const card = frame.locator('.workCard').last();
+  await card.waitFor({ timeout: 60000 });
+  assert.match(await card.innerText(), /隔离浏览器/);
+  await shoot('web-approve');
+  await button(card, '确认执行').click();
+  await liveBar.waitFor({ timeout: 12000 });
+  await liveBar.getByText('正在核对已许可的操作目标', { exact: true }).waitFor({ timeout: 35000 });
+  await button(liveBar, '暂停').click();
+  const resume = button(liveBar, '继续');
+  await resume.waitFor();
+  await playing('web-realtime', true);
+  if (flag('stream-stop')) {
+    await reconnectVideo('web');
+    await area.press('Escape');
+    await videoCleared();
+    assert.match(await settled(), /已停止.*0 步/);
+    console.log('PASS Escape closes the browser stream without dispatching a search');
+    return;
+  }
+  await liveBar.locator('.opInfo').click();
+  const info = frame.locator('.opView');
+  await info.waitFor();
+  assert.match(await info.innerText(), /www\.python\.org/);
+  assert.match(await info.innerText(), /站内搜索 · Flask/);
+  await shoot('web-pause');
+  await area.fill('继续');
+  await area.press('Enter');
+  await button(liveBar, '暂停').waitFor();
+  await area.fill('保留这条普通草稿');
+  await button(liveBar, '改口').click();
+  const next = frame.locator('#amend textarea');
+  await next.waitFor();
+  await next.fill('站内搜索「Django」，然后页内查找「Results」，引用该页第一条结果的原文。');
+  await shoot('web-edit');
+  await next.press('Enter');
+  await next.waitFor({ state: 'hidden' });
+  assert.equal(await area.inputValue(), '保留这条普通草稿');
+  await area.fill('');
+  await frame.locator('.msg.user').filter({ hasText: 'Django' }).last().waitFor();
+  await shoot('web-running');
+  await liveBar.getByText('网页操作 · 已核实 1 步', { exact: true }).waitFor({ timeout: 75000 });
+  await playing('web-result-live');
+  const output = await settled();
+  await videoCleared();
+  await shoot('web-delivered');
+  assert.match(output, /已填入并回读「Django」[\s\S]*已在本页找到并定位「Results」/);
+  assert.doesNotMatch(output, /已填入并回读「Flask」/);
+  assert.ok(
+    await frame
+      .locator('.msg')
+      .last()
+      .evaluate(n => n.classList.contains('assistant')),
+  );
+  assert.equal(await liveBar.count(), 1);
+  assert.ok(await liveBar.isHidden());
+  assert.match(await frame.locator('.sources button').last().getAttribute('title'), /search\/\?q=Django/);
+  assert.ok(await frame.locator('.quotation').count());
+  console.log(
+    'PASS browser controls, text resume, edit during work, preserved draft and verified GET search',
+  );
+  await send('@computer-use 请在我选择的窗口，在标题里填写「合成数据」，点击「预览」。');
+  await button(frame.locator('.workCard').last(), '确认执行').waitFor({ timeout: 60000 });
+  assert.match(await frame.locator('.workCard').last().innerText(), /鼠标移到目标窗口/);
+  await button(frame.locator('.workCard').last(), '确认执行').click();
+  await liveBar.waitFor({ timeout: 12000 });
+  await area.press('Escape');
+  await liveBar.waitFor({ state: 'hidden', timeout: 3000 });
+  const stopped = await settled();
+  assert.match(stopped, /已停止.*0 步/);
+  await shoot('window-stop');
+  console.log('PASS @computer-use in main chat, Escape before picking a target');
+}
 async function interactWeb() {
   await send(
     '@browser-use 请在 https://docs.python.org/3.13/library/ 上实际依次执行两个点击。先点击 math — Mathematical functions 链接，再点击该页的 floor(x) 页内链接定位到该函数，然后说明用途并引用一句原文。',
@@ -812,16 +1054,16 @@ async function interactWeb() {
 }
 async function readWeb() {
   await send(
-    '用浏览器从 https://docs.python.org/3.11/library/filesys.html 进入 pathlib 模块文档，查一下它主要用来做什么。请用一句中文回答并附一小段原文。',
+    '请只读浏览 https://docs.python.org/3.11/library/filesys.html 及其中链接的 pathlib 模块文档，引用模块文档中的一句英文原文，用一句中文总结该模块的用途。',
   );
   await frame.locator('.workCard').waitFor({ timeout: 60000 });
   await shoot('confirm');
   assert.match(await frame.locator('.workCard').innerText(), /同站公开网页/);
   await frame.locator('.workCard').getByText('确认执行', { exact: true }).click();
   await frame.locator('.workCard').getByText('确认执行', { exact: true }).waitFor({ state: 'hidden' });
-  await sleep(1200);
-  await shoot('browsing');
+  await playing('browsing');
   console.log('Read page', await settled());
+  await videoCleared();
   await shoot('result');
   assert.ok(await frame.locator('.quotation').count());
   assert.ok((await frame.locator('.sources button').count()) >= 2);
@@ -935,6 +1177,8 @@ try {
     await frame.locator('#send svg').waitFor();
     assert.equal(await frame.locator('#text').inputValue(), '继续编辑');
     await frame.locator('#text').fill('');
+    // Startup restoration can resize the first window after onboarding.
+    await resize(1260, 816);
     await frame.locator('#rail').waitFor();
     await frame.getByRole('tab', { name: '自定义' }).click();
     await frame.locator('#rail .poses').waitFor();
@@ -987,7 +1231,7 @@ try {
     if (flag('native')) {
       const sheet = frame.locator('#sheet');
       await frame.locator('#plus').click();
-      await sheet.getByText('操作电脑', { exact: true }).click();
+      await sheet.getByText('选取单个控件', { exact: true }).click();
       await button(sheet, '开始选取').click();
       await sheet
         .locator('#pickHint')
@@ -1026,6 +1270,8 @@ try {
     if (live && !flag('skills') && !flag('image') && !flag('pet') && !flag('chief')) {
       if (flag('work')) await revision();
       else if (flag('browse')) await readWeb();
+      else if (flag('direct-window')) await duplexWindow();
+      else if (flag('duplex')) await duplexWeb();
       else if (flag('interact')) await interactWeb();
       else if (flag('open-browser')) {
         await send('帮我打开浏览器');

@@ -14,7 +14,7 @@ import bridge
 
 ROOT = Path(__file__).resolve().parents[1]
 DESK = ROOT / "desktop"
-VERSION = "0.4.1"
+VERSION = "0.5.0"
 PATCHED_CLI = "d4683119c88dff73ba946cfb8068249c54b19e80be4e51af79163ec268d8129b"
 
 
@@ -155,6 +155,7 @@ return _In({apiKey:h,baseURL:n.baseURL,fetch:pgo(I),headers:_}).responses;"""
     for name in ("NOTICE", "LICENSE"):
         shutil.copyfile(DESK / "vendor/minimax" / name, out / ("MiniMax-" + name))
     shutil.copyfile(DESK / "vendor/croner/LICENSE", out / "Croner-LICENSE")
+    shutil.copyfile(DESK / "vendor/miniskydive/LICENSE", out / "MiniSkydive-LICENSE")
     shutil.copyfile(ROOT / "LICENSE", out / "Galama-LICENSE")
     shutil.copyfile(ROOT / "NOTICE.md", out / "Galama-NOTICE.md")
     if (DESK / "guide.txt").is_file():

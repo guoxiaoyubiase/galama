@@ -1,5 +1,5 @@
 // Windows 7 / .NET Framework 3.5+. No keyboard hook, input simulation,
-// screen capture or desktop-wide window enumeration. The manual picker binds
+// whole-desktop capture or desktop-wide window enumeration. The manual picker binds
 // one control. A longer session binds one user-approved local window.
 using System;
 using System.Collections.Generic;
@@ -26,6 +26,8 @@ internal sealed class ControlTarget
 
     internal const string Sensitive = @"密码|密钥|口令|凭据|支付|转账|登录|验证[码身份]|安全中心|令牌|卡号|验证码|信用卡|命令行|终端|passw|passwd|pin\b|secret|api.?key|token|credential|sign.?in|log.?in|security|payment|authenticat|terminal|one.time|credit.?card|otp\b";
     internal const string DeniedApp = @"^(cmd|powershell(_ise)?|pwsh|conhost|windowsterminal|explorer|taskmgr|regedit|runas|consent|mmc|control|rundll32|credentialuibroker|mstsc|mshta|wscript|cscript|iexplore|firefox|msedge|chrome|brave|opera|vivaldi|zcode.*|codex|chatgpt|winlogon|logonui|systemsettings|securityhealth.*|msmpeng|msascui.*|keepass.*|1password.*|bitwarden.*|lastpass.*)$";
+    private const string Checks = @"^(区分大小写|匹配大小写|全字匹配|全词匹配|整词匹配|自动换行|显示行号|显示网格线|突出显示|match case|case sensitive|whole words( only)?|match whole word( only)?|word wrap|show line numbers|show gridlines|highlight all)$";
+    private const string Radios = @"^(向上|向下|升序|降序|横向|纵向|up|down|ascending|descending|portrait|landscape)$";
     private const string Tabs = @"^(详情|详细信息|预览|概览|目录|结果|列表|表格|摘要|说明|统计|内容|文档|正文|常规|帮助|overview|summary|details|general|preview|results|list|table|contents|help|statistics)$";
     private const string Buttons = @"^(预览|查找|查找下一个|查找上一个|下一页|上一页|筛选|展开|折叠|放大|缩小|preview|find|find next|find previous|next page|previous page|filter|expand|collapse|zoom in|zoom out)$";
     private static readonly RegexOptions Options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
@@ -87,12 +89,19 @@ internal sealed class ControlTarget
                 (previous.Length == 0 || previous != name));
             Kind = "fill";
         }
-        else if (c.ControlType == ControlType.TabItem)
+        else if (c.ControlType == ControlType.CheckBox)
         {
-            Require(Regex.IsMatch(name, Tabs, Options));
+            Require(Regex.IsMatch(name, Checks, Options));
+            ToggleState state = ((TogglePattern)item.GetCurrentPattern(TogglePattern.Pattern)).Current.ToggleState;
+            Require(state != ToggleState.Indeterminate);
+            Kind = state == ToggleState.On ? "uncheck" : "check";
+        }
+        else if (c.ControlType == ControlType.TabItem || c.ControlType == ControlType.RadioButton)
+        {
+            Require(Regex.IsMatch(name, c.ControlType == ControlType.TabItem ? Tabs : Radios, Options));
             SelectionItemPattern tab = (SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern);
             Require(!tab.Current.IsSelected);
-            Kind = "tab";
+            Kind = c.ControlType == ControlType.TabItem ? "tab" : "select";
         }
         else
         {
@@ -105,6 +114,7 @@ internal sealed class ControlTarget
     internal string Label { get { return name; } }
     internal bool Empty { get { return String.IsNullOrEmpty(previous); } }
     internal int Host { get { return window; } }
+    internal System.Windows.Rect Bounds { get { return element.Current.BoundingRectangle; } }
 
     internal void VerifyWritten(string body)
     {
@@ -138,7 +148,17 @@ internal sealed class ControlTarget
             field.SetValue(body.Replace("\r\n", "\n").Replace("\n", "\r\n"));
             Require(!element.Current.IsPassword && field.Current.Value.Replace("\r\n", "\n") == body);
         }
-        else if (kind == "tab")
+        else if (kind == "check" || kind == "uncheck")
+        {
+            Require(body == name);
+            TogglePattern check = (TogglePattern)element.GetCurrentPattern(TogglePattern.Pattern);
+            ToggleState expected = kind == "check" ? ToggleState.On : ToggleState.Off;
+            Require(check.Current.ToggleState == (kind == "check" ? ToggleState.Off : ToggleState.On));
+            check.Toggle();
+            for (int i=0; i<10 && check.Current.ToggleState != expected; i++) Thread.Sleep(40);
+            Require(check.Current.ToggleState == expected);
+        }
+        else if (kind == "tab" || kind == "select")
         {
             Require(body == name);
             SelectionItemPattern tab = (SelectionItemPattern)element.GetCurrentPattern(SelectionItemPattern.Pattern);
@@ -155,8 +175,8 @@ internal sealed class ControlTarget
     }
 }
 
-// Only standardized labels of available controls leave the native process.
-// Other document contents and window titles stay on this machine.
+// The operator receives standardized labels only. The optional image
+// stream is bound to the same HWND and stays on this machine.
 internal sealed class WindowTarget
 {
     private const string Fields = @"^(标题|主题|关键词|关键字|筛选|搜索|查找|查找内容|描述|摘要|备注|正文|内容|名称|title|subject|keywords?|filter|search|find|find what|description|summary|notes?|body|content|name)\s*[:：]?$";
@@ -173,6 +193,7 @@ internal sealed class WindowTarget
     private int scanned;
     private string fingerprint;
     private readonly StringBuilder state = new StringBuilder();
+    internal volatile ControlTarget LastAction;
 
     private static void Require(bool ok)
     {
@@ -196,19 +217,36 @@ internal sealed class WindowTarget
         Require(root.Current.ClassName != "#32770");
     }
 
-    public bool Confirm()
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string name);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr hwnd);
+
+    // Ask Windows for the exact title supplied by the local user. Do not
+    // enumerate window titles, switch focus or inspect another app's controls.
+    public static WindowTarget ByTitle(string name)
     {
-        using (System.Windows.Forms.Form owner = new System.Windows.Forms.Form())
-        {
-            owner.TopMost = true;
-            owner.ShowInTaskbar = false;
-            owner.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
-            string prompt = "仅允许小狐娘操作下面这一个窗口吗？\r\n\r\n" + app + "\r\n" + title +
-                "\r\n\r\n最多六步，仅填写空白普通输入框、切换指定标签页和点击浏览类按钮。可操作的控件名称及操作结果会发给模型。请勿选择包含敏感数据或会自动提交的窗口。";
-            return System.Windows.Forms.MessageBox.Show(owner, prompt, "小狐娘 · 核对窗口",
-                System.Windows.Forms.MessageBoxButtons.YesNo, System.Windows.Forms.MessageBoxIcon.Question,
-                System.Windows.Forms.MessageBoxDefaultButton.Button2) == System.Windows.Forms.DialogResult.Yes;
-        }
+        Require(!String.IsNullOrEmpty(name) && name.Length <= 150);
+        IntPtr hwnd = FindWindowEx(IntPtr.Zero, IntPtr.Zero, null, name);
+        Require(hwnd != IntPtr.Zero && IsWindowVisible(hwnd) && !IsIconic(hwnd));
+        Require(FindWindowEx(IntPtr.Zero, hwnd, null, name) == IntPtr.Zero);
+        WindowTarget match = new WindowTarget(AutomationElement.FromHandle(hwnd));
+        Require(match.handle == hwnd.ToInt32() && match.title == name);
+        return match;
+    }
+
+    public string Description()
+    {
+        Verify();
+        return "CONFIRM|" + Desktop.Encode(app) + "|" + Desktop.Encode(title);
+    }
+
+    public IntPtr PreviewHandle()
+    {
+        Verify();
+        return new IntPtr(handle);
     }
 
     private void Verify()
@@ -240,7 +278,9 @@ internal sealed class WindowTarget
                 continue;
             }
             if (c.ControlType == ControlType.TabItem) Inspect(el, depth+1);
-            if (c.ControlType != ControlType.Edit && c.ControlType != ControlType.Button && c.ControlType != ControlType.TabItem)
+            if (c.ControlType != ControlType.Edit && c.ControlType != ControlType.Button &&
+                c.ControlType != ControlType.TabItem && c.ControlType != ControlType.RadioButton &&
+                c.ControlType != ControlType.CheckBox)
             {
                 Inspect(el, depth+1);
                 continue;
@@ -287,11 +327,12 @@ internal sealed class WindowTarget
         Observe();
         Require(before == fingerprint && index < options.Count && item.Label == options[index].Label);
         ready = false;
-        bool click = item.Kind == "click" || item.Kind == "tab";
+        bool click = item.Kind != "fill";
         Require(click ? body.Length == 0 : body.Length > 0 && body.Length <= 240 &&
             !Regex.IsMatch(body, ControlTarget.Sensitive+@"|[\u0000-\u001f]", Options));
         used[item.Label] = true;
         item.Perform(item.Kind, click ? item.Label : body);
+        LastAction=item;
         if (!click)
         {
             written.Add(item, body);
@@ -313,6 +354,7 @@ internal sealed class WindowTarget
 internal sealed class BlankDraft
 {
     private readonly AutomationElement editor;
+    private readonly IntPtr initialWindow;
     private readonly int pid;
     private readonly long birth;
     private bool used;
@@ -320,6 +362,7 @@ internal sealed class BlankDraft
     internal BlankDraft(AutomationElement target, Process owner)
     {
         pid = owner.Id;
+        initialWindow = owner.MainWindowHandle;
         birth = owner.StartTime.ToUniversalTime().Ticks;
         editor = target;
         if (Read() != "") throw new InvalidOperationException();
@@ -387,6 +430,22 @@ internal sealed class BlankDraft
     [DllImport("user32.dll")]
     private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
 
+    public IntPtr PreviewHandle()
+    {
+        using (Process proc = Process.GetProcessById(pid))
+        {
+            if (proc.StartTime.ToUniversalTime().Ticks != birth || initialWindow==IntPtr.Zero ||
+                proc.MainWindowHandle!=initialWindow ||
+                editor.Current.IsPassword || editor.Current.IsOffscreen || editor.Current.ProcessId != pid)
+                return IntPtr.Zero;
+            AutomationElement host = AutomationElement.FromHandle(proc.MainWindowHandle);
+            if (host.Current.ClassName != "Notepad" || host.Current.ProcessId != pid ||
+                !Regex.IsMatch(host.Current.Name,@"^\*?(未命名|无标题|新建文本文档|Untitled|New Tab|未命名文档|無標題)(\s*[-–—]\s*.+)?$",RegexOptions.IgnoreCase))
+                return IntPtr.Zero;
+            return proc.MainWindowHandle;
+        }
+    }
+
     public void Write(string body)
     {
         if (used || body.Length == 0 || body.Length > 1800 || Read() != "") throw new InvalidOperationException("draft not blank");
@@ -417,6 +476,166 @@ internal sealed class BlankDraft
     }
 }
 
+// A pull-driven worker tied to the approved window instance. PrintWindow can
+// block inside an application's WM_PRINT handler, so never use the input
+// thread for capture. Never fall back to copying pixels from the desktop.
+internal sealed class WindowPreview
+{
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect { public int Left, Top, Right, Bottom; }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr window, out Rect rect);
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+    [DllImport("user32.dll")]
+    private static extern bool IsIconic(IntPtr window);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X,Y; }
+    [DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr hwnd, ref Point origin);
+
+    public delegate IntPtr BoundWindow();
+    private readonly BoundWindow source;
+    private readonly WindowTarget window;
+    private ControlTarget highlighted;
+    private readonly Stopwatch flash = new Stopwatch();
+    private readonly AutoResetEvent request = new AutoResetEvent(false);
+    private bool started;
+
+    public WindowPreview(BoundWindow bound)
+    {
+        source = bound;
+    }
+    public WindowPreview(WindowTarget target) : this(target.PreviewHandle)
+    {
+        window=target;
+    }
+
+    // UIA bounds are physical screen coordinates. Outline the real target
+    // on the viewer copy only. Do not move the mouse or paint on the app.
+    private void Highlight(IntPtr hwnd, System.Drawing.Bitmap image, int width, int height)
+    {
+        if(window==null) return;
+        ControlTarget target=window.LastAction;
+        if (target==null) return;
+        if (target!=highlighted)
+        {
+            highlighted=target;
+            flash.Reset();
+            flash.Start();
+        }
+        if (flash.ElapsedMilliseconds>1650) return;
+        Point origin=new Point();
+        if (!ClientToScreen(hwnd,ref origin)) return;
+        System.Windows.Rect bounds;
+        try { bounds=target.Bounds; }
+        catch (ElementNotAvailableException) {return;}
+        if (bounds.IsEmpty || bounds.Width<=0 || bounds.Height<=0) return;
+        double sx=(double)width/image.Width, sy=(double)height/image.Height;
+        int x=(int)Math.Round((bounds.Left-origin.X)*sx);
+        int y=(int)Math.Round((bounds.Top-origin.Y)*sy);
+        int w=(int)Math.Round(bounds.Width*sx), h=(int)Math.Round(bounds.Height*sy);
+        if (x<0 || y<0 || x+w>width+1 || y+h>height+1) return;
+        using (var g=System.Drawing.Graphics.FromImage(image))
+        using (var pen=new System.Drawing.Pen(System.Drawing.Color.FromArgb(50,123,233),Math.Max(2,width/440)))
+            g.DrawRectangle(pen,x-1,y-1,w+1,h+1);
+    }
+
+    // The frontend has at most one frame in flight. A hidden page makes no
+    // requests. An idle worker sleeps and terminates with the helper.
+    public string Command()
+    {
+        string line;
+        while ((line = Console.ReadLine()) == "FRAME")
+        {
+            if (!started)
+            {
+                Thread video = new Thread(new ThreadStart(Serve));
+                video.IsBackground = true;
+                video.SetApartmentState(ApartmentState.MTA);
+                video.Start();
+                started = true;
+            }
+            request.Set();
+        }
+        return line;
+    }
+
+    private void Serve()
+    {
+        for (;;)
+        {
+            request.WaitOne();
+            string result;
+            try { result = Capture(); }
+            catch (Exception) { result = ""; }
+            try { Desktop.Output("FRAME|" + result); }
+            catch (Exception) { return; }
+        }
+    }
+
+    private string Capture()
+    {
+        IntPtr hwnd = source();
+        Rect box;
+        if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd) || IsIconic(hwnd) || !GetClientRect(hwnd, out box)) return "";
+        int width = box.Right, height = box.Bottom;
+        if (width < 12 || height < 12 || (long)width * height > 16000000) return "";
+        // WM_PRINT runs at the target application's DPI. A legacy window
+        // can paint fewer pixels than the physical client rect reported to
+        // UI Automation. Clip only untouched padding, never real black pixels.
+        var marker=System.Drawing.Color.FromArgb(18,172,221);
+        using (var original = new System.Drawing.Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+        {
+            using (var g = System.Drawing.Graphics.FromImage(original))
+            {
+                g.Clear(marker);
+                IntPtr dc = g.GetHdc();
+                try { if (!PrintWindow(hwnd, dc, 1)) return ""; } // PW_CLIENTONLY
+                finally { g.ReleaseHdc(dc); }
+            }
+            if (source() != hwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return "";
+            int empty=marker.ToArgb();
+            while (width>0 && original.GetPixel(width-1,1).ToArgb()==empty &&
+                original.GetPixel(width-1,height/5).ToArgb()==empty &&
+                original.GetPixel(width-1,height/2).ToArgb()==empty) width--;
+            if (width<12) return "";
+            while (height>0 && original.GetPixel(1,height-1).ToArgb()==empty &&
+                original.GetPixel(width/5,height-1).ToArgb()==empty &&
+                original.GetPixel(width/2,height-1).ToArgb()==empty) height--;
+            if (height<12) return "";
+            // A few composited windows acknowledge WM_PRINT with a blank DC.
+            bool changed = false;
+            int first = original.GetPixel(0,0).ToArgb();
+            for (int x=0; x<width && !changed; x+=Math.Max(1,width/32))
+                for (int y=0; y<height && !changed; y+=Math.Max(1,height/32))
+                    changed = original.GetPixel(x,y).ToArgb() != first;
+            if (!changed) return "";
+            Highlight(hwnd,original,width,height);
+            double scale = Math.Min(1.0, Math.Min(1152.0 / width, 864.0 / height));
+            using (var jpeg = new MemoryStream())
+            {
+                if (scale < 1 || original.Width!=width || original.Height!=height)
+                {
+                    int w=Math.Max(1,(int)(width*scale)), h=Math.Max(1,(int)(height*scale));
+                    using (var resized = new System.Drawing.Bitmap(w,h))
+                    {
+                        using(var g=System.Drawing.Graphics.FromImage(resized))
+                            g.DrawImage(original,new System.Drawing.Rectangle(0,0,w,h),0,0,width,height,
+                                System.Drawing.GraphicsUnit.Pixel);
+                        resized.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
+                    }
+                }
+                else original.Save(jpeg, System.Drawing.Imaging.ImageFormat.Jpeg);
+                return jpeg.Length <= 750000 ? Convert.ToBase64String(jpeg.ToArray()) : "";
+            }
+        }
+    }
+}
+
 internal static class Desktop
 {
     [StructLayout(LayoutKind.Sequential)]
@@ -435,10 +654,14 @@ internal static class Desktop
         return new UTF8Encoding(false, true).GetString(Convert.FromBase64String(value));
     }
 
-    private static void Output(string value)
+    private static readonly object outputLock = new object();
+    internal static void Output(string value)
     {
-        Console.WriteLine(value);
-        Console.Out.Flush();
+        lock(outputLock)
+        {
+            Console.WriteLine(value);
+            Console.Out.Flush();
+        }
     }
 
     private static void Pick()
@@ -465,13 +688,22 @@ internal static class Desktop
 
     internal static void Operate(WindowTarget window)
     {
+        Output(window.Description());
+        if (Console.ReadLine() != "ALLOW") return;
         string status = window.Observe();
         if (status == "READY") throw new InvalidOperationException();
+        WindowPreview preview = new WindowPreview(window);
         Output(status);
-        for (int step=0;step<6;step++)
+        for (int step=0, scans=0;;)
         {
-            string line = Console.ReadLine();
+            string line = preview.Command();
             if (line == null) return;
+            if (line == "OBSERVE" && ++scans <= 48)
+            {
+                Output(window.Observe());
+                continue;
+            }
+            if (++step > 12) throw new InvalidOperationException();
             string[] command = line.Split('|');
             if (command.Length != 2) throw new InvalidDataException();
             string result = window.Perform(Int32.Parse(command[0]), Decode(command[1]));
@@ -488,19 +720,25 @@ internal static class Desktop
             {
                 BlankDraft draft = BlankDraft.Start();
                 Output("READY|write:"+Encode("空白记事本"));
-                string entry = Console.ReadLine();
+                WindowPreview preview = new WindowPreview(draft.PreviewHandle);
+                string entry = preview.Command();
                 if (entry == null || !entry.StartsWith("0|")) return;
                 draft.Write(Decode(entry.Substring(2)));
                 Output("READY");
+                // Give the viewer time to see the verified result. Never accept a second write.
+                preview.Command();
+                return;
+            }
+            if (mode == "named")
+            {
+                Operate(WindowTarget.ByTitle(Decode(Console.ReadLine())));
                 return;
             }
             Output("COUNTDOWN");
             Thread.Sleep(5000);
             Point pos;
             if (!GetPhysicalCursorPos(out pos)) throw new InvalidOperationException();
-            WindowTarget window = new WindowTarget(AutomationElement.FromPoint(new System.Windows.Point(pos.X,pos.Y)));
-            if (!window.Confirm()) { Output("CANCELLED"); return; }
-            Operate(window);
+            Operate(new WindowTarget(AutomationElement.FromPoint(new System.Windows.Point(pos.X,pos.Y))));
         }
         catch (Exception) { Output("REJECTED"); }
     }
@@ -513,7 +751,7 @@ internal static class Desktop
             // Load the real UIA assemblies without looking up a desktop control.
             if (args.Length == 1 && args[0] == "check")
                 return AutomationElement.NameProperty != null && ControlType.Edit != null ? 0 : 1;
-            if (args.Length != 1 || (args[0] != "pick" && args[0] != "window" && args[0] != "notepad")) return 2;
+            if (args.Length != 1 || (args[0] != "pick" && args[0] != "window" && args[0] != "named" && args[0] != "notepad")) return 2;
             Thread worker = new Thread(new ThreadStart(delegate {
                 if (args[0] == "pick") Pick();
                 else Session(args[0]);
@@ -521,7 +759,7 @@ internal static class Desktop
             worker.SetApartmentState(ApartmentState.MTA);
             worker.IsBackground = true;
             worker.Start();
-            return worker.Join(args[0] == "pick" ? 132000 : 182000) ? 0 : 3;
+            return worker.Join(args[0] == "pick" ? 132000 : 602000) ? 0 : 3;
         }
         catch (Exception) { return 1; }
     }

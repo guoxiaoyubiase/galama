@@ -1,0 +1,165 @@
+// In the isolated browser world this closure receives only an integer
+// from the last view and a base64-encoded user literal. No page scripts.
+export function inspect(index, encoded) {
+  const term = new TextDecoder().decode(Uint8Array.from(atob(encoded), c => c.charCodeAt(0)));
+  const clean = s => (s || '').replace(/\s+/gu, ' ').trim();
+  const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
+  const target = a => {
+    try {
+      const url = new URL(a.href);
+      if (
+        url.origin !== location.origin ||
+        url.pathname !== location.pathname ||
+        url.search !== location.search ||
+        !url.hash
+      )
+        return null;
+      return document.getElementById(decodeURIComponent(url.hash.slice(1)));
+    } catch {
+      return null;
+    }
+  };
+  const unsafe = () =>
+    !!document.querySelector(
+      'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]',
+    );
+  if (unsafe()) return null;
+  const highlight = el => {
+    el.animate(
+      [
+        { outline: '3px solid #387ee8', outlineOffset: '3px' },
+        { outline: '3px solid #387ee8', outlineOffset: '3px', offset: 0.8 },
+        { outline: '3px solid transparent', outlineOffset: '3px' },
+      ],
+      1100,
+    );
+  };
+  const searchField = el => {
+    const form = el.form;
+    if (
+      !form ||
+      !visible(el) ||
+      el.disabled ||
+      el.readOnly ||
+      el.matches(':disabled') ||
+      !['search', 'text'].includes(el.type) ||
+      form.method.toLowerCase() !== 'get' ||
+      (form.target && form.target !== '_self') ||
+      !['q', 'query', 'search', 'keyword', 's'].includes(el.name) ||
+      (el.type !== 'search' &&
+        !/search|搜索/i.test(
+          [el.placeholder, el.getAttribute('aria-label'), form.getAttribute('role')].join(' '),
+        ))
+    )
+      return;
+    if (
+      [...form.elements].some(
+        other =>
+          other !== el &&
+          other.localName !== 'fieldset' &&
+          !['submit', 'button', 'reset'].includes(other.type),
+      )
+    )
+      return;
+    return { kind: 'siteSearch', label: '站内搜索', el, name: el.name, href: form.action };
+  };
+  let focus;
+  const body = document.querySelector('main,[role=main],article,.document') || document.body;
+  if (!body) return null;
+  if (index === -2) {
+    if (!term) return null;
+    const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const pos = node.data.toLowerCase().indexOf(term.toLowerCase());
+      if (
+        pos < 0 ||
+        !visible(node.parentElement) ||
+        node.parentElement.closest(
+          'input,textarea,button,select,script,style,template,noscript,[hidden],[contenteditable=true]',
+        )
+      )
+        continue;
+      const range = document.createRange();
+      range.setStart(node, pos);
+      range.setEnd(node, pos + term.length);
+      if (!range.getClientRects().length) continue;
+      node.parentElement.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const rect = range.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top >= innerHeight)
+        scrollBy({ top: rect.top - innerHeight / 2, behavior: 'instant' });
+      const result = range.getBoundingClientRect();
+      if (
+        result.top >= innerHeight ||
+        result.bottom < 0 ||
+        range.toString().toLowerCase() !== term.toLowerCase()
+      )
+        return null;
+      getSelection().removeAllRanges();
+      getSelection().addRange(range);
+      focus = node.parentElement;
+      break;
+    }
+    if (!focus) return { missing: true };
+  } else if (index >= 0) {
+    const old = globalThis.galamaNodes?.[index];
+    globalThis.galamaNodes = undefined;
+    if (old?.kind === 'siteSearch') {
+      const fresh = searchField(old.el);
+      if (!term || !old.el.isConnected || fresh?.href !== old.href || fresh?.name !== old.name) return null;
+      old.el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      old.el.focus({ preventScroll: true });
+      old.el.value = term;
+      highlight(old.el);
+      return { matched: old.el.value === term && old.el.checkValidity() };
+    }
+    if (
+      !old ||
+      !old.el.isConnected ||
+      !visible(old.el) ||
+      clean(old.el.innerText) !== old.label ||
+      old.el.href !== old.href
+    )
+      return null;
+    if (old.kind === 'follow') {
+      old.el.scrollIntoView({ block: 'center', behavior: 'instant' });
+      highlight(old.el);
+      return { matched: old.el.isConnected && old.el.href === old.href };
+    }
+    if (old.kind === 'expand') {
+      const box = old.el.parentElement;
+      if (box?.localName !== 'details' || box.open) return null;
+      box.open = true;
+      if (!box.open || !visible(box)) return null;
+      focus = box;
+    } else if (old.kind === 'section') {
+      focus = target(old.el);
+      if (!visible(focus)) return null;
+    } else return null;
+    focus.scrollIntoView({ block: 'start', behavior: 'instant' });
+    const bounds = focus.getBoundingClientRect();
+    if (bounds.top >= innerHeight || bounds.bottom < 0) return null;
+    highlight(focus);
+  }
+  const nodes = [];
+  for (const el of document.querySelectorAll('form input')) {
+    const item = searchField(el);
+    if (item) nodes.push(item);
+    if (nodes.length === 8) break;
+  }
+  for (const el of document.querySelectorAll('a[href],details:not([open]) > summary:first-of-type')) {
+    if (!visible(el) || el.closest('form,[contenteditable=true]') || el.hasAttribute('download')) continue;
+    const label = clean(el.innerText);
+    if (!label || label.length > 130 || (el.href || '').length > 2048) continue;
+    const kind = el.localName === 'summary' ? 'expand' : target(el) ? 'section' : 'follow';
+    nodes.push({ el, label, kind, href: el.href });
+    if (nodes.length >= 550) break;
+  }
+  globalThis.galamaNodes = nodes;
+  const focused = focus && clean((focus.innerText?.length > 80 ? focus : focus.parentElement)?.innerText);
+  return {
+    title: clean(document.title).slice(0, 160),
+    body: body.innerText.slice(0, 160000),
+    focused: focused?.slice(0, 3500),
+    controls: nodes.map(({ label, kind, href, name }, key) => ({ key, label, kind, href, name })),
+  };
+}

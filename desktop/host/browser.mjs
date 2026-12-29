@@ -1,8 +1,9 @@
 import { excerpt, options, sourceMatch } from '../shared/web-policy.mjs';
 import { ensure, InputError, text } from '../shared/spec.mjs';
 import { sensitive } from '../shared/content.mjs';
-export async function browse(browserContext, luna, request, signal, progress) {
+export async function browse(browserContext, luna, request, signal, progress, preview) {
   const pageContext = await browserContext.reader(request, signal);
+  const release = preview?.(pageContext.frame);
   const { url, origin, hostname } = pageContext;
   const visited = new Set(),
     pages = [];
@@ -57,6 +58,7 @@ export async function browse(browserContext, luna, request, signal, progress) {
     }
     throw new InputError('已达到本次阅读上限。');
   } finally {
+    release?.();
     await pageContext.dispose();
   }
 }

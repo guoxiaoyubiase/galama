@@ -7,10 +7,12 @@ export function webClient(call) {
     const dispose = () => call('web', { id, kind: 'close' }).catch(() => {});
     if (mode === 'interactive') progress('正在隔离浏览器打开 ' + new URL(request.url).hostname);
     const state = await send({ kind: mode, request: { url: request.url, goal: request.goal } });
+    const frame = since => send({ kind: 'frame', since });
     if (mode === 'read') {
       let article;
       return {
         ...state,
+        frame,
         async navigate(url) {
           const result = await send({ kind: 'page', url });
           article = result.article;
@@ -21,10 +23,14 @@ export function webClient(call) {
       };
     }
     return {
+      frame,
       get links() {
         return state.links;
       },
-      observe: () => state.view,
+      async observe(goal, refresh) {
+        if (refresh) state.view = (await send({ kind: 'observe', request: { goal } })).view;
+        return state.view;
+      },
       async perform(choice) {
         const index = state.view.choices.indexOf(choice);
         ensure(index >= 0, '网页选项已变化。');

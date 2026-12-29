@@ -5,6 +5,7 @@ import { sensitive } from '../shared/content.mjs';
 import { bindLine } from './worklines.mjs';
 import { remoteProject } from '../shared/scope.mjs';
 import { directLaunch, fmt } from './actions.mjs';
+import { namedWindow } from './control-policy.mjs';
 
 const verifyText = {
   'node-test': '将在临时副本执行原有 Node 测试及引用的新代码。仅限可信项目，测试代码可能访问网络或本机资源。',
@@ -12,9 +13,10 @@ const verifyText = {
   'csharp-build': '在临时副本编译 C# 类库，不运行编译产物。',
 };
 const controls = {
-  browser: '在隔离浏览器观察并操作指定公开网页。相关文字将交给模型，不会使用你的浏览器账号。',
+  browser:
+    '在隔离浏览器操作同站公开页，最多 12 步。明确要求站内搜索时，搜索词会传给该站。相关文字交给模型，不使用你的账号。',
   window:
-    '确认后请在 5 秒内把鼠标移到目标窗口。支持普通输入框、标签页和浏览按钮，相关控件名称、状态将交给模型。',
+    '确认后请在 5 秒内把鼠标移到目标窗口。仅限此窗口，最多 12 步。支持普通输入框、标签页、浏览按钮和显示选项。控件名称及操作结果将交给模型。',
   notepad: '打开新的空白记事本，写入指定文字并回读核对。不会保存或发送。',
 };
 function approval(p, settings, input, scope) {
@@ -53,10 +55,21 @@ function approval(p, settings, input, scope) {
         : '')
     );
   }
-  if (p.kind === 'computer') return controls[p.target];
+  if (p.kind === 'computer') {
+    const video = '实况仅在本机显示，画面不传给模型。';
+    if (p.target === 'window' && p.windowTitle)
+      return (
+        '只匹配标题完整等于「' +
+        p.windowTitle +
+        '」的窗口。核对应用后才可操作，最多 12 步。可用控件名称和操作结果会交给模型。' +
+        video
+      );
+    return controls[p.target] + video;
+  }
   if (p.kind === 'research' && p.confirmQuery) return '请核对要发送给公开搜索服务的问题。确认后联网查询。';
   if (p.kind === 'schedule') return '确认后会按计划查询公开资料，使用模型额度。';
-  if (p.kind === 'browse') return '使用独立浏览器，最多阅读 4 个同站公开网页。相关文字将交给模型。';
+  if (p.kind === 'browse')
+    return '使用独立浏览器，最多阅读 4 个同站公开网页。相关文字将交给模型，画面只在本机显示。';
   if (
     settings.review ||
     ['link', 'search', 'manage', 'forget'].includes(p.kind) ||
@@ -146,6 +159,10 @@ export function dispatchPayload(engine, turn, step, info, jobs) {
     ),
     '任务可能含有凭证，请去除后再试。',
   );
+  if (p.kind === 'computer' && p.target === 'window') {
+    const title = namedWindow(p.goal);
+    if (title) p.windowTitle = title;
+  }
   let warning = approval(p, settings, input, scope);
   // Only extend an existing, explicit approval. A simple inspection keeps
   // its original cost and never silently acquires paid retry permission.

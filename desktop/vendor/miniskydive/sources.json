@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/MiG-NJU/MiniSkydive",
+  "commit": "6b1879aba6bfd1e5c805eb148313190ae6629417",
+  "path": "src/skydive_agent/agent/runtime.py",
+  "sha256": "e5ce9b61f30c4ba4733dc178076222466f8a09925bad1b5e120b9b97a1133932",
+  "version": "0.2.1",
+  "compiler": "Transcrypt 3.9.5",
+  "wheelSha256": "6ab50baeb04a57ad4c2bfa42ac72cedbc2c613a105e8c19f2f8fb3bb8ad0acad",
+  "files": {
+    "runtime.py": "ad0ef8958ff59a2a48cd4e0eed72480ae0a74d6b497364b8c1743cd97cccaa94",
+    "runtime.js": "9ee8ab94af662ad384f601c7a04a16adb2253b064dd70677bb5b828b6a5a116b",
+    "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4"
+  }
+}

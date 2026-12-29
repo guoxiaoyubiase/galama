@@ -35,7 +35,7 @@ try {
     await run(exe, [], options);
     console.log(
       version,
-      'multi-field, verified preview, unchanged click, stale/private controls, multiline draft OK',
+      'radio, checkbox on/off, multi-field, verified preview, unchanged click, stale/private controls, multiline draft OK',
     );
     count++;
   }
@@ -46,17 +46,26 @@ try {
     const luna = new Luna(apiKey, { onUsage: u => calls.push(u.model) });
     const request = luna.request.bind(luna);
     let inputs;
+    const steer = process.argv.includes('--steer');
+    const pending = Promise.withResolvers();
+    let intercepted = false;
     luna.request = async (fields, ...args) => {
       assert.ok(!fields.input.includes('private old entry'));
       inputs = JSON.parse(fields.input)
         .history.filter(h => h.kind === 'fill' && h.verified)
         .map(h => h.value);
-      return request(fields, ...args);
+      const result = request(fields, ...args);
+      if (steer && !intercepted && inputs.length === 1) {
+        intercepted = true;
+        pending.resolve(args[0]);
+      }
+      return result;
     };
     const native = new Native();
     native.prepare = async () => join(dir, 'WindowProbe.exe');
-    const result = await runComputer({
-      engine: { luna, device: { native } },
+    const engine = { luna, device: { native } };
+    const work = runComputer({
+      engine,
       job: {
         payload: {
           kind: 'computer',
@@ -69,16 +78,50 @@ try {
       signal: new AbortController().signal,
       progress: message => {
         if (!message.includes('5 秒')) console.log(message);
+        const current = engine.control?.snapshot();
+        if (current?.candidate) {
+          assert.equal(current.candidate.app, 'WindowProbe');
+          assert.equal(current.candidate.title, 'Galama window test');
+          void engine.control.control('allow', current.revision);
+        }
       },
     });
+    if (steer) {
+      const old = await Promise.race([
+        pending.promise,
+        work.then(res => {
+          throw Error(res.summary);
+        }),
+      ]);
+      await engine.control.control('pause', engine.control.revision);
+      assert.ok(old.aborted);
+      assert.equal(engine.control.snapshot().count, 2);
+      console.log('PASS stopped a real next-action request after two verified steps');
+      await engine.control.control(
+        'replace',
+        engine.control.revision,
+        '勾选「区分大小写」，取消勾选「自动换行」，选中「向下」，在内容框填写「检查新目标」，最后点击「预览」。',
+      );
+    }
+    const result = await work;
     assert.ok(!result.attention, result.summary);
     assert.match(
       result.summary,
       /已填写「标题」.*回读一致[\s\S]+已填写「内容」.*回读一致[\s\S]+已点击「预览」/,
     );
     assert.match(result.summary, /已切换到「详情」/);
-    assert.equal(calls.length, 5);
-    assert.deepEqual(inputs, ['下周计划', '整理书架']);
+    if (steer) {
+      assert.match(result.summary, /已勾选「区分大小写」[\s\S]*已取消勾选「自动换行」[\s\S]*已选中「向下」/);
+      assert.equal(result.summary.match(/已填写「标题」/g).length, 1);
+      assert.deepEqual(inputs, ['下周计划', '检查新目标']);
+      assert.ok(calls.length >= 8);
+      console.log(
+        'PASS fresh readback, new text, changed checkboxes and radio selection after real interruption',
+      );
+    } else {
+      assert.equal(calls.length, 5);
+      assert.deepEqual(inputs, ['下周计划', '整理书架']);
+    }
     console.log('Live model and isolated UIA window', calls);
   }
   const ctrl = new AbortController();

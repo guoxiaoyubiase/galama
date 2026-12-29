@@ -1,0 +1,266 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, basename, dirname } from 'node:path';
+import { setImmediate as tick } from 'node:timers/promises';
+import { Assistant } from '../desktop/host/assistant.mjs';
+import { InputError } from '../desktop/shared/spec.mjs';
+import { _detect_cycle } from '../desktop/vendor/miniskydive/runtime.js';
+
+const choose = (option, value = '') => ({ action: 'use', option, value });
+const done = { action: 'done', option: 0, value: '' };
+const reply = p => ({ output: JSON.stringify(p) });
+const changes = '在正文输入「周报」。';
+
+async function rig(t, { target = 'window', effect, frame } = {}) {
+  const parent = await realpath(tmpdir());
+  const tmp = await mkdtemp(join(parent, 'galama-duplex-'));
+  const calls = [],
+    ops = [],
+    views = [];
+  const actions = [
+    { kind: 'fill', label: '标题' },
+    { kind: 'fill', label: '正文' },
+    { kind: 'click', label: '预览' },
+  ];
+  let disposed = 0,
+    opened = 0;
+  const open = async () => {
+    opened++;
+    return {
+      frame,
+      observe(goal, refresh) {
+        views.push({ goal, refresh });
+        return { choices: actions.filter(row => !ops.some(x => x.label === row.label)) };
+      },
+      async perform(item, value) {
+        ops.push({ ...item, value });
+        if (effect) await effect();
+        return '核实 ' + item.label;
+      },
+      dispose() {
+        disposed++;
+      },
+    };
+  };
+  const app = new Assistant({
+    dir: join(tmp, 'db'),
+    luna: {
+      request({ input }, signal) {
+        const channel = Promise.withResolvers();
+        calls.push({ ...JSON.parse(input), signal, answer: x => channel.resolve(reply(x)) });
+        return channel.promise; // Deliberately ignores abort to exercise late arrivals.
+      },
+    },
+    device: { native: { session: open }, browserContext: { interactive: open } },
+  });
+  app.kick = () => {};
+  const db = app.db,
+    space = db.pref('current');
+  const { id } = db.create(space, 'computer', '临时窗口', 'queued', {
+    kind: 'computer',
+    goal: '在标题中填写「月报」，再点击预览。',
+    target,
+    approved: true,
+    needsApproval: true,
+    ...(target === 'browser' ? { url: 'https://docs.python.org/' } : {}),
+  });
+  t.after(async () => {
+    if (!app.closed) await app.close();
+    assert.equal(disposed, opened);
+    assert.ok(dirname(await realpath(tmp)) === parent && basename(tmp).startsWith('galama-duplex-'));
+    await rm(tmp, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const state = () => app.snapshot(space).control;
+  const control = (operation, extra = {}) => {
+    const { revision, token } = state() || {};
+    return app.act({ action: 'control', id, space, token, operation, revision, ...extra });
+  };
+  const replace = goal => control('replace', { goal, confirm: true });
+  const job = () => db.job(id);
+  await app.tick();
+  await tick();
+  assert.equal(calls.length, 1, job().note);
+  return { app, space, id, job, calls, ops, views, state, control, replace, closed: () => disposed };
+}
+
+test('pause aborts pending reasoning, resume re-observes, late old completion is inert', async t => {
+  const { control, state, calls, views, ops, closed, job } = await rig(t);
+  await control('pause');
+  assert.equal(state().paused, true);
+  assert.equal(calls[0].signal.aborted, true);
+  await assert.rejects(control('resume', { revision: 0 }), /更新/);
+  await tick();
+  assert.equal(calls.length, 1);
+  await control('resume');
+  await tick();
+  assert.equal(views[1].refresh, true);
+  assert.equal(state().paused, false);
+  calls[0].answer(choose(1, '月报'));
+  await tick();
+  assert.equal(ops.length, 0);
+  calls[1].answer(choose(1, '月报'));
+  await tick();
+  calls[2].answer(choose(2));
+  await tick();
+  calls[3].answer(done);
+  await tick();
+  assert.deepEqual(
+    ops.map(x => x.label),
+    ['标题', '预览'],
+  );
+  assert.equal(closed(), 1);
+  assert.equal(job().state, 'done');
+  assert.equal(state(), undefined);
+});
+
+test('text replacement while deciding cannot dispatch the abandoned plan or change the approved target', async t => {
+  const { app, control, calls, ops, replace, job, state, space } = await rig(t);
+  await assert.rejects(replace('打开 https://docs.python.org/'), /更换/);
+  await assert.rejects(replace('在窗口「另一个表单」里填写「周报」'), /更换/);
+  await assert.rejects(replace('在窗口「A」点击「预览」，接着去窗口「B」点击「查找」'), /一个窗口/);
+  await assert.rejects(replace('填写密码'), /受限/);
+  await assert.rejects(control('replace', { goal: changes }), /确认/);
+  await assert.rejects(control('stop', { token: 'old' }), /结束/);
+  const other = app.db.space('另一段对话');
+  assert.equal(app.snapshot(other).control, undefined);
+  await assert.rejects(control('pause', { space: other }), /切换/);
+  assert.equal(state().revision, 0);
+  await replace(changes);
+  await tick();
+  assert.equal(state().revision, 1);
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls[1].goal, changes);
+  calls[0].answer(choose(1, '月报'));
+  calls[1].answer(choose(2, '周报'));
+  await tick();
+  calls[2].answer(done);
+  await tick();
+  assert.deepEqual(
+    ops.map(x => x.value),
+    ['周报'],
+  );
+  assert.equal(job().payload.goal, changes);
+  assert.equal(job().state, 'done');
+  assert.ok(app.snapshot(space).messages.some(m => m.role === 'user' && m.body.includes(changes)));
+});
+
+test('a submitted effect completes once before a new goal is planned', async t => {
+  const readback = Promise.withResolvers();
+  const { calls, ops, replace, state, job } = await rig(t, { effect: () => readback.promise });
+  calls[0].answer(choose(1, '月报'));
+  await tick();
+  assert.equal(state().executing, true);
+  const editing = replace(changes);
+  await tick();
+  assert.equal(state().replacing, true);
+  assert.equal(calls.length, 1);
+  readback.resolve();
+  await editing;
+  await tick();
+  assert.equal(calls[1].history[0].label, '标题');
+  assert.deepEqual(calls[1].remaining.named, [{ kind: 'fill', label: '周报', field: '正文' }]);
+  calls[1].answer(choose(1, '周报'));
+  await tick();
+  calls[2].answer(done);
+  await tick();
+  assert.equal(job().state, 'done');
+  assert.deepEqual(
+    ops.map(x => x.value),
+    ['月报', '周报'],
+  );
+});
+
+test('readback failure ends the entire lease, including a pending revision', async t => {
+  const readback = Promise.withResolvers();
+  const { calls, ops, replace, job } = await rig(t, { effect: () => readback.promise });
+  calls[0].answer(choose(1, '月报'));
+  await tick();
+  const edit = replace(changes);
+  readback.reject(new InputError('不能核实'));
+  await assert.rejects(edit, /结束/);
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal(ops.length, 1);
+  assert.equal(job().state, 'attention');
+  assert.match(job().note, /不能核实/);
+});
+
+for (const target of ['window', 'browser']) {
+  test('stop cancels a paused ' + target + ' lease without a live model or reusing the session', async t => {
+    const { app, calls, control, state, closed, job, ops } = await rig(t, { target });
+    const old = state();
+    await control('pause');
+    await control('stop', { revision: 0 });
+    await tick();
+    calls[0].answer(choose(1, '月报'));
+    await tick();
+    assert.equal(job().state, 'stopped');
+    assert.equal(closed(), 1);
+    assert.equal(state(), undefined);
+    assert.equal(ops.length, 0);
+    await assert.rejects(control('resume', old), /已经结束/);
+    const id = await app.act({ action: 'retry', id: old.id, rev: job().rev });
+    assert.equal(app.db.job(id).state, 'waiting');
+    assert.equal(app.db.job(id).payload.approved, undefined);
+  });
+}
+
+test('MiniSkydive detects repeats and oscillations, never just a common prefix', () => {
+  for (const [input, n] of [
+    ['A', 0],
+    ['AA', 1],
+    ['ABAB', 2],
+    ['ABCABC', 3],
+    ['ABCABD', 0],
+    ['ABABCC', 1],
+  ])
+    assert.equal(_detect_cycle([...input]), n);
+});
+
+test('preview requires a live job and foreground conversation and drops delayed frames', async t => {
+  const pending = [];
+  const { app, calls, control, space, job, closed } = await rig(t, {
+    frame: () => {
+      const request = Promise.withResolvers();
+      pending.push(request);
+      return request.promise;
+    },
+  });
+  const { preview } = app.snapshot(space);
+  const other = app.db.space('其他对话');
+  const frame = extra => app.act({ action: 'frame', ...preview, ...extra });
+  assert.ok(preview.token && preview.id === job().id);
+  assert.equal(app.snapshot(other).preview, undefined);
+  assert.equal(app.snapshot(space, 90, true).preview, undefined);
+  for (const extra of [{ space: other }, { token: 'old' }, { id: 'mismatch' }])
+    assert.deepEqual(await frame(extra), { hidden: true });
+  assert.equal(pending.length, 0);
+  const a = frame();
+  assert.deepEqual(await frame(), { waiting: true });
+  assert.equal(pending.length, 1);
+  const bytes = Buffer.from('local test window pixels');
+  app.db.pref('current', other);
+  pending[0].resolve({ sequence: 1, bytes });
+  assert.deepEqual(await a, { hidden: true });
+  assert.deepEqual(await frame(), { hidden: true });
+  app.db.pref('current', space);
+  const b = frame();
+  pending[1].resolve({ sequence: 2, bytes });
+  assert.deepEqual(await b, { sequence: 2, bytes });
+  await control('pause');
+  const c = frame();
+  pending[2].reject(new Error('unresponsive'));
+  assert.deepEqual(await c, { unavailable: true });
+  const d = frame();
+  await control('stop');
+  await tick();
+  assert.equal(closed(), 1);
+  pending[3].resolve({ sequence: 3, bytes });
+  assert.deepEqual(await d, { hidden: true });
+  assert.deepEqual(await frame(), { hidden: true });
+  assert.equal(app.snapshot(space).preview, undefined);
+  for (const data of [app.snapshot(space), calls, job()])
+    assert.ok(!JSON.stringify(data).includes(JSON.stringify(bytes)));
+});

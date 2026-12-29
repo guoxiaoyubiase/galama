@@ -1,7 +1,7 @@
 // Launch this file with a standalone Electron 44 executable, not the user's
 // ZCode process. Contacts public documentation only. --live additionally
 // uses the configured OpenAI API and consumes the user's quota.
-import { app, WebContentsView, session } from 'electron';
+import { app, BaseWindow, WebContentsView, session } from 'electron';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { mkdtempSync } from 'node:fs';
@@ -9,21 +9,39 @@ import { tmpdir } from 'node:os';
 import { webSurfaces } from '../../desktop/main/web-surfaces.mjs';
 import { webClient } from '../../desktop/host/web-client.mjs';
 import { runComputer } from '../../desktop/host/computer.mjs';
+import { Previews } from '../../desktop/host/previews.mjs';
+import { createHash } from 'node:crypto';
+import { setTimeout as wait } from 'node:timers/promises';
 import { Luna } from '../../desktop/host/luna.mjs';
 
 const apiKey = process.argv.includes('--live') ? process.env.OPENAI_API_KEY : null;
 delete process.env.OPENAI_API_KEY;
 app.setPath('userData', mkdtempSync(join(tmpdir(), 'galama-isolated-web-')));
 app.disableHardwareAcceleration();
+app.on('window-all-closed', () => {}); // The owner is disposed before the final assertions.
 app.whenReady().then(async () => {
   const live = process.argv.includes('--live');
   const calls = [];
+  const search = process.argv.includes('--search');
   const luna = live
     ? new Luna(apiKey, { onUsage: r => calls.push(r.model) })
     : {
         async request({ input }) {
+          // Let Chromium paint after layout even with the zero-latency planner.
+          await wait(320);
           const { options, history, body } = JSON.parse(input);
           calls.push(history.length);
+          if (search) {
+            if (history.length < 2) {
+              const row = options.find(row => row.kind === (history.length ? 'find' : 'siteSearch'));
+              assert.ok(row, 'missing search or page-find option');
+              return { output: JSON.stringify({ action: 'use', option: row.option, value: '' }) };
+            }
+            assert.match(body, /Results/);
+            return {
+              output: JSON.stringify({ action: 'done', summary: '站内搜索结果已打开。', quote: 'Results' }),
+            };
+          }
           const option = options.find(
             row => row.kind === 'follow' && /^math .+ mathematical functions/i.test(row.label),
           );
@@ -40,37 +58,78 @@ app.whenReady().then(async () => {
         },
       };
   try {
-    const url = 'https://docs.python.org/3.13/library/';
+    const url = search ? 'https://www.python.org/' : 'https://docs.python.org/3.13/library/';
     const payload = {
       kind: 'computer',
       target: 'browser',
       url,
       approved: true,
-      goal: '请依次执行两个点击。先点 math — Mathematical functions 链接，再点该页的 floor(x) 页内链接定位到该函数，然后说明用途并引用一句原文。',
+      goal: search
+        ? '在 https://www.python.org/ 站内搜索「Django」，然后在结果页执行页内查找「Results」，请引用结果页一句英文原文。'
+        : '请依次执行两个点击。先点 math — Mathematical functions 链接，再点该页的 floor(x) 页内链接定位到该函数，然后说明用途并引用一句原文。',
     };
-    const surfaces = webSurfaces({ WebContentsView, session });
-    const result = await runComputer({
-      engine: {
-        luna,
-        device: {
-          browserContext: webClient((_method, request, signal) =>
-            surfaces.web(request, signal || new AbortController().signal),
-          ),
-        },
+    const surfaces = webSurfaces({ BaseWindow, WebContentsView, session });
+    const engine = {
+      previews: new Previews(),
+      luna,
+      device: {
+        browserContext: webClient((_method, request, signal) =>
+          surfaces.web(request, signal || new AbortController().signal),
+        ),
       },
-      job: { payload },
+    };
+    const job = { id: 'web', space: 'public', kind: 'computer', payload };
+    const current = () => engine.previews.current(job.space, engine.control?.snapshot());
+    const frames = new Set();
+    let done = false;
+    const run = runComputer({
+      engine,
+      job,
       signal: new AbortController().signal,
       progress: note => console.log(note),
+    }).finally(() => {
+      done = true;
     });
+    let since = 0,
+      ref;
+    while (!done) {
+      await wait(52);
+      const active = current();
+      if (!active) continue;
+      ref = active;
+      const f = await engine.previews.pull({ ...ref, since }, current);
+      if (!f.bytes) continue;
+      assert.ok(f.sequence > since);
+      since = f.sequence;
+      assert.equal(f.bytes.readUInt16BE(), 0xffd8);
+      frames.add(createHash('sha256').update(f.bytes).digest('hex'));
+    }
+    const result = await run;
     assert.ok(!result.attention, result.summary);
-    assert.ok(
-      result.links.length >= 2 &&
-        result.links.every(p => new URL(p.url).origin === 'https://docs.python.org'),
-    );
-    assert.match(result.quote, /floor of x|largest integer/i);
-    assert.ok(calls.length >= 3);
-    assert.match(result.summary, /已定位并回读「floor\(x\)」/i);
-    console.log('Private public-web session, real same-site navigation and quote readback OK', calls);
+    assert.ok(frames.size >= 2, 'expected changing browser frames, received ' + frames.size);
+    assert.deepEqual(await engine.previews.pull(ref, current), { hidden: true });
+    assert.equal(BaseWindow.getAllWindows().length, 0);
+    console.log('PASS distinct live browser frames', frames.size, 'and disposal');
+    if (search) {
+      assert.deepEqual(
+        result.links.map(link => link.url),
+        [url, url + 'search/?q=Django'],
+      );
+      assert.match(result.summary, /已填入并回读「Django」[\s\S]*已在本页找到并定位「Results」/);
+      assert.ok(result.quote);
+      assert.ok(calls.length >= 3);
+      console.log('PASS isolated GET search, DOM field readback, results page range and quote', calls);
+    } else {
+      assert.ok(
+        result.links.length >= 2 &&
+          result.links.every(p => new URL(p.url).origin === 'https://docs.python.org'),
+      );
+      assert.match(result.quote, /floor of x|largest integer/i);
+      assert.ok(calls.length >= 3);
+      assert.match(result.summary, /已定位并回读「floor\(x\)」/i);
+      console.log('Private public-web session, real same-site navigation and quote readback OK', calls);
+    }
+    await surfaces.clear();
     app.exit(0);
   } catch (e) {
     console.error(e);

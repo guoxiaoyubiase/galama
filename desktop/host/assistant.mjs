@@ -36,6 +36,7 @@ import { admit } from './queue.mjs';
 import { follow } from './follow.mjs';
 import { submit, resolveReference, confirmChange, route } from './turns.mjs';
 import { execute } from './execute.mjs';
+import { Previews } from './previews.mjs';
 
 const active = new Set(['running', 'routing', 'checking']);
 
@@ -103,6 +104,7 @@ const viewFile = f => {
 };
 
 export class Assistant {
+  previews = new Previews();
   constructor({ dir, legacy, luna, worker, device, now = Date.now, update = () => {}, notify = () => {} }) {
     this.db = new Store(dir, { legacy, now });
     this.runtime = runtime(this.db);
@@ -163,6 +165,8 @@ export class Assistant {
     const { messages, ...paging } = mini ? { messages: [] } : db.page(space.id, count, cursor);
     const notices = mini ? db.inbox() : [];
     const jobs = db.pageJobs(space.id, mini ? notices : messages, pastCount, mini).map(view);
+    const control = this.control?.job.space === space.id ? this.control.snapshot() : undefined;
+    if (control?.paused) for (const job of jobs) if (job.id === control.id) job.livePaused = true;
     const files = mini ? [] : db.pageFiles(space.id, messages, fileCount).map(viewFile);
     const typing = db.all(
       "SELECT id,space,state,rev FROM jobs WHERE kind='turn' AND state IN ('queued','routing') ORDER BY ts",
@@ -189,6 +193,8 @@ export class Assistant {
       paging,
       files,
       typing,
+      control,
+      preview: mini ? undefined : this.previews.current(space.id, control),
       jobs,
       settings,
       permission: this.runtime.mode(),
@@ -208,6 +214,11 @@ export class Assistant {
       p = job.payload;
     return {
       ...view(job),
+      observation:
+        this.control?.job.id === id && this.control.job.space === db.pref('current')
+          ? this.control.observation
+          : undefined,
+      livePaused: this.control?.job.id === id && this.control.snapshot()?.paused,
       goal: [p.url, p.prompt || p.question || p.content || p.goal || p.file].filter(Boolean).join('\n'),
       attempts: p.attempts,
       build: p.build,
@@ -292,6 +303,12 @@ export class Assistant {
   }
   async act(a) {
     ensure(!this.closed && a && typeof a.action === 'string', '请求无效。');
+    if (a.action === 'frame')
+      return this.previews.pull(a, () => {
+        if (this.closed || this.db.pref('current') !== a.space) return;
+        const active = this.control?.job.space === a.space ? this.control.snapshot() : undefined;
+        return this.previews.current(a.space, active);
+      });
     const db = this.db,
       space = db.thread(a.space || db.pref('current'));
     let value;
@@ -463,6 +480,32 @@ export class Assistant {
       case 'forget':
         db.updateMemory(a.id);
         break;
+      case 'control': {
+        const handle = this.control;
+        ensure(
+          handle &&
+            handle.token === a.token &&
+            handle.job.space === space.id &&
+            handle.job.id === a.id &&
+            a.space === space.id &&
+            !handle.closed,
+          '本次电脑操作已经结束或已切换。',
+        );
+        const job = db.job(a.id);
+        ensure(
+          job.state === 'running' && job.payload.approved === true && job.kind === 'computer',
+          '操作已失效。',
+        );
+        if (a.operation === 'stop') this.stop(job);
+        else {
+          ensure(
+            !['replace', 'allow'].includes(a.operation) || a.confirm === true,
+            '请先确认新的操作要求或目标窗口。',
+          );
+          await handle.control(a.operation, a.revision, a.goal);
+        }
+        break;
+      }
       case 'send':
         value = submit(this, space, a);
         break;
@@ -641,6 +684,14 @@ export class Assistant {
       ),
       '当前任务已经结束。',
     );
+    if (job.kind === 'computer' && this.control?.job.id === job.id) {
+      const { count, executing } = this.control.snapshot() || {};
+      reason =
+        '已停止，不会自动继续。已核实 ' +
+        (count || 0) +
+        ' 步。' +
+        (executing ? '最后发出的操作可能已经生效，请核对窗口。' : '');
+    }
     this.db.finish(job, 'stopped', reason);
     this.uploads.delete(job.id);
     this.inflight.get(job.id)?.abort();

@@ -11,6 +11,8 @@ html.mini,
   --lift: 0 3px 16px #0002, 0 0 1px #0003;
 }
 .mini #top,
+.mini #screen,
+.mini #operation,
 .mini #history,
 .mini #welcome,
 .mini #badge,

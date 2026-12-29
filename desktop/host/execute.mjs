@@ -42,9 +42,20 @@ export async function execute(engine, job, signal) {
       engine,
       job,
       signal,
-      progress: note => {
+      progress: (note, goal) => {
         check();
-        db.change(db.job(job.id), 'running', String(note).slice(0, 240));
+        const latest = db.job(job.id);
+        if (goal) {
+          db.tx(() => {
+            const title =
+              (p.target === 'browser' ? '网页操作' : '电脑操作') +
+              ' · ' +
+              goal.replace(/\s+/gu, ' ').slice(0, 48);
+            db.run('UPDATE jobs SET title=? WHERE id=?', title, job.id);
+            db.change(latest, 'running', note, { ...latest.payload, goal, title });
+            db.say(job.space, 'user', '改口 · ' + goal, null, { noMemory: true });
+          });
+        } else db.change(latest, 'running', String(note).slice(0, 240));
         engine.signal();
       },
     });
@@ -149,11 +160,17 @@ export async function execute(engine, job, signal) {
     engine.alert(job);
   } else if (job.kind === 'browse') {
     ensure(p.approved, '本次阅读需要确认。');
-    const report = await engine.device.browse(engine.luna, p, signal, note => {
-      check();
-      db.change(db.job(job.id), 'running', note);
-      engine.signal();
-    });
+    const report = await engine.device.browse(
+      engine.luna,
+      p,
+      signal,
+      note => {
+        check();
+        db.change(db.job(job.id), 'running', note);
+        engine.signal();
+      },
+      frame => engine.previews?.open(job, signal, frame),
+    );
     finish(report.done ? 'done' : 'attention', report.answer, { links: report.links, quote: report.quote });
   } else if (job.kind === 'research') {
     ensure(!sensitive(p.question), '不向搜索服务发送疑似凭证。');

@@ -24,11 +24,14 @@
   <section id="history" aria-label="聊天记录" tabindex="0">
     <div id="thread" role="log" aria-live="polite" aria-relevant="additions"></div>
   </section>
+  <section id="screen" aria-label="操作实况" hidden></section>
   <section id="bottom">
     <button id="jump" class="icon" title="跳到最新消息" aria-label="跳到最新消息" hidden></button>
     <button id="unread" title="定位到最早一条未读回复" hidden></button>
     <div id="context"></div>
+    <div id="operation" role="group" aria-label="实时操作" hidden></div>
     <div id="compose">
+      <div id="amend" hidden></div>
       <div id="replying" hidden></div>
       <div id="selected" hidden></div>
       <div id="composeRow">

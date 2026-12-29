@@ -54,13 +54,16 @@ function activity(ui, { add }) {
         .replace(/\s+/g, ' ');
       const status = element(
         'span',
-        'jobMark ' + (pending ? 'decision' : j.state),
+        'jobMark ' + (pending ? 'decision' : j.livePaused ? 'paused' : j.state),
         pending ? '−' : j.state === 'done' ? svg('check') : null,
       );
       const line = row(null, j.title, text, () => showRail('activity', j.id));
       line.prepend(status);
       line.classList.add('jobLine');
-      line.setAttribute('aria-label', j.title + '，' + (states[j.state] || '查看详情'));
+      line.setAttribute(
+        'aria-label',
+        j.title + '，' + (j.livePaused ? '已暂停' : states[j.state] || '查看详情'),
+      );
       add(line);
     }
     if (rows.length > limit)
@@ -112,6 +115,22 @@ async function detail(ui, { add, a, go }) {
     add(btn('引用这项工作', 'reply', () => quote({ job: j.id }, j.space), 'pill citeWork'));
   if (j.state === 'waiting' && j.note) add(para(j.note, 'alert'));
   if (j.note && !ongoing(j) && j.state !== 'waiting') add(para(j.note, 'ink'));
+  if (j.observation) {
+    const { title, url, body, controls, available, receipts } = j.observation;
+    const live = element('div', 'opView', section(url ? '当前网页' : '当前窗口'));
+    if (title) live.append(element('strong', '', title));
+    if (url) live.append(element('small', '', url));
+    if (body) live.append(element('pre', 'readout', body));
+    if (receipts.length)
+      live.append(section('已核实 · ' + receipts.length), ...receipts.map(item => para(item, 'ink')));
+    if (available)
+      live.append(
+        section('本步可用 · ' + available),
+        element('div', 'opLabels', ...controls.map(label => element('span', '', label))),
+        available > controls.length ? para('显示前 ' + controls.length + ' 项') : document.createTextNode(''),
+      );
+    add(live);
+  }
   if (j.goal) add(para(j.goal));
   if (j.line && j.space === sid())
     add(
@@ -412,7 +431,7 @@ function settings(ui, { add }) {
         : '请设置当前 Windows 用户环境变量 OPENAI_API_KEY，完全退出 ZCode 后重新启动。请勿把密钥发到聊天里。',
     ),
     para(
-      '小狐娘 0.4.1　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
+      '小狐娘 0.5.0　·　ZCode Desktop\n切到普通会话后会继续工作。完全退出 ZCode 后暂停，下次启动再处理到期提醒。',
     ),
   );
 }

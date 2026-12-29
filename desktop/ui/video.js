@@ -1,0 +1,166 @@
+// One frame in flight per visible viewer. The canvas is also the fallback
+// for Windows builds where the media pipeline cannot play a local track.
+import { $, element, icon, span, svg } from './dom.js';
+import { act } from './bridge.js';
+
+export function createViewer(jobAction) {
+  const box = $('screen'),
+    shell = $('shell');
+  const title = span(''),
+    caption = span('', 'ell videoNote');
+  const video = element('video'),
+    canvas = element('canvas'),
+    text = span('正在连接画面…');
+  const stage = element('div', 'stage', text, canvas, video);
+  video.muted = true;
+  video.autoplay = true;
+  video.playsInline = true;
+  video.disablePictureInPicture = true;
+  video.setAttribute('aria-label', '本机操作实时画面');
+  canvas.hidden = video.hidden = true;
+  let active,
+    job,
+    timer,
+    stream,
+    since = 0,
+    version = 0,
+    folded = false,
+    large = false;
+  const zoom = icon('maximize', '放大画面', () => {
+    large = !large;
+    layout();
+  });
+  stage.ondblclick = () => zoom.click();
+  const fold = icon('down', '收起画面', () => {
+    folded = !folded;
+    large = false;
+    layout();
+    restart();
+  });
+  const stop = icon('stop', '停止阅读', () => jobAction(job, 'stop'));
+  box.append(
+    element('div', 'videoHead', title, caption, element('small', '', '仅本机'), stop, zoom, fold),
+    stage,
+  );
+
+  function toggle(button, name, label, on) {
+    button.replaceChildren(svg(name));
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    button.setAttribute('aria-expanded', String(on));
+  }
+  function layout() {
+    shell.classList.toggle('wideVideo', large);
+    stage.hidden = zoom.hidden = folded;
+    toggle(zoom, large ? 'restore' : 'maximize', large ? '还原画面' : '放大画面', large);
+    toggle(fold, 'down', folded ? '展开画面' : '收起画面', !folded);
+  }
+  function clear(message) {
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      stream = video.srcObject = null;
+    }
+    since = 0;
+    if (canvas.width) canvas.width = 0;
+    text.hidden = false;
+    if (text.textContent !== message) text.textContent = message;
+    video.hidden = canvas.hidden = true;
+    box.classList.remove('streaming');
+  }
+  function draw(image) {
+    if (canvas.width !== image.width || canvas.height !== image.height) {
+      canvas.width = image.width;
+      canvas.height = image.height;
+    }
+    const ctx = canvas.getContext('2d', { alpha: false });
+    ctx.drawImage(image, 0, 0);
+    text.hidden = true;
+    if (!since) {
+      canvas.hidden = false;
+      if (canvas.captureStream) {
+        try {
+          const local = (stream = canvas.captureStream(0));
+          video.srcObject = local;
+          video
+            .play()
+            .then(() => {
+              if (local !== stream) return;
+              video.hidden = false;
+              canvas.hidden = true;
+            })
+            .catch(() => {});
+        } catch {
+          /* The same decoded frame remains visible on the canvas. */
+        }
+      }
+    }
+    stream?.getVideoTracks()[0]?.requestFrame?.();
+    box.classList.add('streaming');
+    box.dataset.frames = String(Number(box.dataset.frames) + 1);
+  }
+
+  async function tick(key) {
+    const start = performance.now();
+    const usable = () => key === version && active && !folded && !document.hidden;
+    if (!usable()) return;
+    let period = 100;
+    // A missing reply must not leave the old picture labelled live. Do not
+    // start another request until this one has actually settled.
+    const stale = setTimeout(() => {
+      if (usable()) clear('未收到新画面，正在等待恢复…');
+    }, 2300);
+    try {
+      const result = await act('frame', { ...active, since });
+      if (!usable()) return;
+      if (performance.now() - start > 2300) {
+        clear('未收到新画面，正在等待恢复…');
+      } else if (result.bytes) {
+        const image = await createImageBitmap(new Blob([result.bytes], { type: 'image/jpeg' }));
+        try {
+          if (!usable()) return;
+          draw(image);
+          since = result.sequence;
+        } finally {
+          image.close();
+        }
+      } else if (!result.same) {
+        period = result.waiting ? 120 : 500;
+        clear(result.unavailable ? '暂时无法读取画面，请检查目标窗口或网页。' : '等待画面…');
+      }
+    } catch {
+      if (!usable()) return;
+      clear('画面已中断，正在重连…');
+      period = 700;
+    } finally {
+      clearTimeout(stale);
+    }
+    if (usable()) timer = setTimeout(() => tick(key), Math.max(16, period - (performance.now() - start)));
+  }
+  function restart() {
+    clearTimeout(timer);
+    clear('正在连接画面…');
+    tick(++version);
+  }
+  document.addEventListener('visibilitychange', restart);
+  window.addEventListener('pagehide', () => {
+    active = null;
+    restart();
+  });
+  return ({ preview, control, jobs }) => {
+    job = preview && jobs.find(j => j.id === preview.id);
+    if (preview?.token !== active?.token) {
+      active = preview;
+      folded = large = false;
+      box.hidden = !active;
+      box.dataset.frames = '0';
+      layout();
+      restart();
+    }
+    if (!active) return;
+    const read = active.target === 'read';
+    title.textContent = read ? '网页阅读' : active.target === 'browser' ? '浏览器实况' : '窗口实况';
+    caption.textContent = control?.lastAction || job?.note || '';
+    caption.title = caption.textContent;
+    stop.hidden = !read || !job;
+  };
+}

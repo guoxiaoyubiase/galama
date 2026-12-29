@@ -2,7 +2,7 @@
 
 Galama 是集成在 **ZCode Win7 社区版** 中的文字管家。点左侧「小狐娘」，就能在同一条主对话里交代多项工作。切回项目继续编程时，后台 ZCode 仍能执行、检查和返工。需要你决定时，输入框上方会出现提醒。结果和文件都回到小狐娘，普通项目会话保持独立。
 
-**0.4.1** 直接移植了 MiniMax Code 的部分 Bunny 运行时代码。页面沿用 Dots 风格的主对话与右栏，小狐娘保留六种形象和可选的迷你界面。没有语音或独立聊天窗口。仓库发布源码、构建脚本、测试和视觉资源。安装需要按下文组装 ZCode 桌面整包，插件市场无法直接安装。
+**0.5.0** 在主对话里显示网页和已授权窗口的实时画面。执行中可以暂停、改口、继续或停止。任务编排沿用 MiniMax Code 的部分 Bunny 源码，文字双工控制移植自 MiniSkydive。页面沿用 Dots 风格的主对话与右栏，小狐娘保留六种形象和可选的迷你界面。没有语音或独立聊天窗口。仓库发布源码、构建脚本、测试和视觉资源。安装需要按下文组装 ZCode 桌面整包，插件市场无法直接安装。
 
 ![两个项目在后台核对 README，主对话收到真实 Excel 交付，右栏保留工作记录](docs/screens/chat.png)
 
@@ -10,7 +10,7 @@ Galama 是集成在 **ZCode Win7 社区版** 中的文字管家。点左侧「�
 
 ## 第一次使用
 
-1. 升级前从系统托盘退出旧版并备份 `%LOCALAPPDATA%\Galama\data`。原插件如仍在运行，先在插件管理中停用 `galama@galama-community`，保留数据。从 0.3.0 升级时会在 `data\backups` 生成升级前的数据库快照。0.3.0 无法直接打开升级后的数据库。0.4.1 沿用 0.4.0 的数据库格式。
+1. 升级前从系统托盘退出旧版并备份 `%LOCALAPPDATA%\Galama\data`。原插件如仍在运行，先在插件管理中停用 `galama@galama-community`，保留数据。从 0.3.0 升级时会在 `data\backups` 生成升级前的数据库快照。0.3.0 无法直接打开升级后的数据库。0.5.0 沿用 0.4.x 的数据库格式。
 2. 运行整包中的 `Check.cmd`。给当前 Windows 用户设置环境变量 `OPENAI_API_KEY`，重新启动 ZCode。默认模型为 `gpt-6-luna`，需有相应 API 权限和额度。不要将密钥发到聊天或写进代码。
 3. 启动 `ZCode-Win7.exe`，点左侧「小狐娘」。也可运行 `ZCode-Win7.exe --galama` 直接打开。普通 ZCode 项目的模型配置独立。打开「自定义」检查密钥载入状态和模型搭配，发送第一条消息验证调用。
 4. 点输入框旁的「＋ → 关联项目 → 从 ZCode 选择」，或自己选一个允许交给模型的文件夹。输入 `@` 选择已启用的项目、用户或插件文本技能。工作范围可以在「活动 → 我的事项」里固定。
@@ -26,8 +26,21 @@ Galama 是集成在 **ZCode Win7 社区版** 中的文字管家。点左侧「�
 | 持续跟进进度.md，有变化就告诉我改了什么。 | 在本机比较变化。确认后用模型解释变更，合并短时间内的连续更新。也可以监听文本构建日志，获准后在副本中尝试修复。 |
 | 记住，我希望周报先列风险。 | 可在「记忆」中查看、修改、遗忘或暂停使用。事项简报只约束该事项。 |
 | 帮我打开浏览器。 | 直接启动支持的默认浏览器。按检测到的新窗口、前台窗口或仅发出启动请求分别汇报。 |
-| `@browser-use` 打开指定的 HTTPS 文档，点进目标章节，附一句原文。 | 确认后使用独立浏览器。能跟随同站链接、定位标题、展开折叠内容并核对引文。 |
-| `@computer-use` 在指定窗口填写这些原文，然后点预览。 | 先确认窗口与目标，逐步读取可用控件并核对结果。最多六步。还可从「＋ → 操作电脑」单独选择控件。 |
+| `@browser-use` 在 https://www.python.org/ 站内搜索「Django」，在结果页执行页内查找「Results」，引用一句原文。 | 在隔离浏览器中回读输入框、访问同站搜索结果、定位原文并核实引用。 |
+| `@computer-use` 在窗口「完整标题」里先切换到「详情」标签页，在标题框填写「下周计划」，最后点击「预览」。 | 将引号里的窗口名换成实际完整标题。也可以写「在我选择的窗口」，按提示将鼠标移到目标窗口。核对应用名和标题后开始。 |
+
+### 看着小狐娘操作
+
+1. 在主对话输入 `@browser-use` 或 `@computer-use`，也可以从「＋」选择「操作网页」或「操作电脑」。核对确认卡。窗口任务需要再确认一次具体窗口。
+2. 连接成功后，输入框上方自动显示实况。双击画面或点右上角的放大按钮，控制条会一直保留。收起画面或离开该页会停掉预览，任务仍可继续。只有当前对话的内嵌页能看画面。右栏列出本步可选目标和已核实的操作。
+3. 点「暂停」或直接发送 `暂停`。点「改口」会先暂停，可以输入新的完整要求，原来的普通聊天草稿仍然保留。也能直接发送 `改为在内容框填写「本周复盘」，然后点击「预览」。` 已经发出的动作会先核对结果。换窗口或网址要停止后重新确认。
+4. 发送 `继续` 重新看当前界面，按 `Esc` 或点「停止」终止任务。停止不会撤销已生效的操作。每次最多 12 步、10 分钟，暂停和改口不重置上限。任务结束后画面消失，可回看文字回执。
+
+网页交互限于公开 HTTPS 同站链接、页内定位、原生折叠项和可核验的 GET 搜索框。搜索词会发给该站。网站脚本和个人登录状态不可用。只读浏览可显示阅读实况，最多跟随 4 页，支持停止。单独要求「打开浏览器」会启动外部程序，外部浏览器不接入实况。
+
+Windows 操作使用 .NET Framework 3.5 或 4.x、UI Automation 和 `PrintWindow`。支持新记事本草稿，以及已批准窗口的普通空白字段、部分标签、浏览按钮和显示选项。部分硬件加速窗口不能提供画面。隐藏、最小化或卡住时会清空画面并提示，绝不改为截取整个桌面。「＋ → 选取单个控件」仍用于单次人工选取。
+
+实况只在本机内存中显示，可能包含窗口内其他可见内容。请先关闭敏感信息。画面不传给模型、不写入对话数据库，也无录音、录像或回放。模型仍会收到任务文字、允许的控件名、网页摘录和动作回执。
 
 ### 对话、文件和迷你界面
 
@@ -74,7 +87,7 @@ npm.cmd ci
 npm.cmd run check
 npm.cmd test
 $base = '..\zcode-win7\dist\ZCode-4.0.0-win7.1-x64'
-$out = 'dist\ZCode-4.0.0-win7.1-Galama-0.4.1-x64'
+$out = 'dist\ZCode-4.0.0-win7.1-Galama-0.5.0-x64'
 python scripts/desktop.py --cache ..\zcode-win7\cache --base $base --out $out
 python ..\zcode-win7\tools\verify.py --root $out --zip
 ```
@@ -83,4 +96,4 @@ python ..\zcode-win7\tools\verify.py --root $out --zip
 
 ## 致谢与许可
 
-感谢 [DSH Win7](https://github.com/factfinding/dsh-win7)、[ZCode](https://github.com/zai-org/ZCode)、[MiniMax Code](https://github.com/MiniMax-AI/minimax-code) 和小狐娘原画设定作者。交互设计参考 [ChatGPT Dots](https://chatgpt.com/dots/)。Galama 新增代码采用 [Apache-2.0](LICENSE)，移植的 MiniMax Code 源码及 Croner 保留 MIT 许可。详见 [NOTICE](NOTICE.md)。
+感谢 [DSH Win7](https://github.com/factfinding/dsh-win7)、[ZCode](https://github.com/zai-org/ZCode)、[MiniMax Code](https://github.com/MiniMax-AI/minimax-code)、[MiniSkydive](https://github.com/MiG-NJU/MiniSkydive) 和小狐娘原画设定作者。交互设计参考 [ChatGPT Dots](https://chatgpt.com/dots/)。Galama 新增代码采用 [Apache-2.0](LICENSE)，移植的 MiniMax Code 源码及 Croner 保留 MIT 许可。详见 [NOTICE](NOTICE.md)。

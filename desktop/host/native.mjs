@@ -124,13 +124,43 @@ function exchange(exe, signal, mode = 'pick') {
     shell: false,
     env: environment(),
     stdio: ['pipe', 'pipe', 'ignore'],
-    timeout: mode === 'pick' ? 135000 : 185000,
+    timeout: mode === 'pick' ? 135000 : 605000,
   });
   const stop = () => {
     if (proc.exitCode === null && !proc.killed) proc.kill();
   };
   const reader = createInterface({ input: proc.stdout, crlfDelay: Infinity });
-  const lines = reader[Symbol.asyncIterator]();
+  // Pixels and command replies have independent consumers. A slow WM_PRINT
+  // handler must neither stall the action channel nor build a frame backlog.
+  const lines = [];
+  let wake,
+    video,
+    ended = false,
+    sequence = 0;
+  reader.on('line', line => {
+    if (line.startsWith('FRAME|')) {
+      if (!video) return;
+      clearTimeout(video.timer);
+      video.resolve(
+        line.length > 6 && line.length <= 1000006
+          ? { sequence: ++sequence, bytes: Buffer.from(line.slice(6), 'base64') }
+          : { unavailable: true },
+      );
+      video = undefined;
+      return;
+    }
+    lines.push(line);
+    wake?.();
+  });
+  reader.once('close', () => {
+    ended = true;
+    wake?.();
+    if (video) {
+      clearTimeout(video.timer);
+      video.resolve({ hidden: true });
+      video = undefined;
+    }
+  });
   signal?.addEventListener('abort', stop, { once: true });
   proc.once('close', () => signal?.removeEventListener('abort', stop));
   proc.once('error', () => reader.close());
@@ -139,13 +169,29 @@ function exchange(exe, signal, mode = 'pick') {
     stop,
     write: line => proc.stdin.write(line + '\n'),
     send: line => proc.stdin.end(line + '\n'),
+    frame() {
+      if (ended || proc.killed || signal?.aborted) return { hidden: true };
+      if (!video) {
+        const request = (video = Promise.withResolvers());
+        // Keep the slot occupied until the late reply arrives or the helper
+        // exits. Do not queue more capture requests on an unresponsive app.
+        request.timer = setTimeout(() => request.resolve({ unavailable: true }), 1600);
+        proc.stdin.write('FRAME\n');
+      }
+      return video.promise;
+    },
     async read(timeout, message) {
       const alarm = setTimeout(stop, timeout);
       try {
-        const item = await lines.next();
-        ensure(!item.done && item.value.length < 8192 && item.value !== 'REJECTED', message);
-        return item.value;
+        if (!lines.length && !ended)
+          await new Promise(resolve => {
+            wake = resolve;
+          });
+        const value = lines.shift();
+        ensure(value && value.length < 8192 && value !== 'REJECTED', message);
+        return value;
       } finally {
+        wake = undefined;
         clearTimeout(alarm);
       }
     },
@@ -206,26 +252,27 @@ export class Native {
     }
   }
 
-  async session(mode, signal, progress) {
+  async session(mode, signal, progress, { title, confirm } = {}) {
     ensure(mode === 'notepad' || mode === 'window', '只支持新建记事本或用户指定的本地窗口。');
     signal.throwIfAborted();
     progress('正在准备 Windows 辅助功能');
     const exe = await this.prepare();
     signal.throwIfAborted();
-    const pipe = exchange(exe, signal, mode);
+    const pipe = exchange(exe, signal, mode === 'window' && title ? 'named' : mode);
     const fail = '窗口已变化、不可用或拒绝了操作。请核对实际窗口，未自动重试。';
     let view;
     async function receive(timeout, message) {
       const line = await pipe.read(timeout, message);
       signal.throwIfAborted();
       ensure(line !== 'UNCHANGED', '按钮已调用一次，但没有观察到界面变化。请核对窗口，未重复点击。');
-      ensure(line !== 'CANCELLED', '已取消窗口许可，未执行操作。');
       const [tag, ...rows] = line.split('|');
       ensure(tag === 'READY' && rows.length <= 24, message);
       const choices = rows.map(row => {
         const [kind, name] = row.split(':');
         ensure(
-          (mode === 'notepad' ? kind === 'write' : ['fill', 'click', 'tab'].includes(kind)) && name,
+          (mode === 'notepad'
+            ? kind === 'write'
+            : ['fill', 'click', 'tab', 'check', 'uncheck', 'select'].includes(kind)) && name,
           message,
         );
         return { kind, label: decode(name) };
@@ -234,18 +281,40 @@ export class Native {
     }
     try {
       if (mode === 'window') {
-        ensure((await pipe.read(8000, unavailable)) === 'COUNTDOWN', unavailable);
-        progress('请在 5 秒内把鼠标移到目标窗口，随后核对本机许可提示。');
-        await receive(
-          77000,
-          '没有选到可操作的普通窗口，或确认超时。仅支持有名称的空白输入框、常用标签页和浏览按钮。',
+        if (title) {
+          progress('正在匹配你指定的完整窗口标题。');
+          pipe.write(encode(title));
+        } else {
+          ensure((await pipe.read(8000, unavailable)) === 'COUNTDOWN', unavailable);
+          progress('请在 5 秒内把鼠标移到目标窗口，随后回到小狐娘核对。');
+        }
+        const rejected = title
+          ? '未匹配到唯一、可见且允许操作的窗口。请核对完整标题，或还原窗口后重试。'
+          : '没有选到可操作的普通窗口。请核对目标窗口。';
+        const [marker, app, caption] = (await pipe.read(15000, rejected)).split('|');
+        signal.throwIfAborted();
+        ensure(
+          marker === 'CONFIRM' && app && caption && confirm && (!title || decode(caption) === title),
+          rejected,
         );
+        await confirm({ app: decode(app), title: decode(caption) });
+        signal.throwIfAborted();
+        pipe.write('ALLOW');
+        await receive(12000, '窗口已变化，或没有可操作的普通控件。请手动核对。');
       } else {
         progress('正在启动新的记事本，检查是否为空白文档');
         await receive(16000, '无法确认这个记事本是本次新建的空白文档，未写入。请手动检查。');
       }
       return {
-        observe: () => view,
+        frame: pipe.frame,
+        async observe(_goal, refresh) {
+          if (refresh && mode === 'window') {
+            signal.throwIfAborted();
+            pipe.write('OBSERVE');
+            await receive(9500, fail);
+          }
+          return view;
+        },
         async perform(choice, value) {
           signal.throwIfAborted();
           const index = view.choices.indexOf(choice);
@@ -255,6 +324,10 @@ export class Native {
           await receive(9500, fail);
           if (mode === 'notepad')
             return '已在新记事本中写入 ' + [...value].length + ' 个字符并逐字回读一致，尚未保存。';
+          if (['check', 'uncheck', 'select'].includes(choice.kind)) {
+            const verb = { check: '勾选', uncheck: '取消勾选', select: '选中' }[choice.kind];
+            return '已' + verb + '「' + choice.label + '」，已回读选中状态。';
+          }
           if (choice.kind === 'tab') return '已切换到「' + choice.label + '」标签页并核对选中状态。';
           return choice.kind === 'fill'
             ? '已填写「' + choice.label + '」，回读一致。'

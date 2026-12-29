@@ -14,6 +14,8 @@ const paths = {
   plus: 'M5 12h14M12 5v14',
   send: 'M12 20V4M5 11l7-7 7 7',
   down: 'M5 9l7 7 7-7',
+  maximize: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
+  restore: 'M10 4v6H4m10-6v6h6m0 4h-6v6m-4 0v-6H4',
   jump: 'M12 4v16m-7-7 7 7 7-7',
   right: 'M9 5l7 7-7 7',
   back: 'M15 5l-7 7 7 7',

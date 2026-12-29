@@ -1,84 +1,48 @@
-// Public pages only. The page has no script execution, forms, external
-// subresources, personal profile or model-supplied URLs. A navigation always
-// comes from an observed link; disclosure and anchor moves stay in the DOM.
+// Public pages in an ephemeral browser. Navigation follows an observed link
+// or a verified same-origin GET search. The page cannot execute scripts,
+// submit forms, load third-party resources or read the personal profile.
 import { openPublic } from './web-page.mjs';
-import { interactiveUrl, unsafeRoute, rank, excerpt } from '../shared/web-policy.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  interactiveUrl,
+  unsafeRoute,
+  rank,
+  excerpt,
+  webInputs,
+  searchAddress,
+  publicPage,
+} from '../shared/web-policy.mjs';
 import { ensure, InputError } from '../shared/spec.mjs';
 import { sensitive } from '../shared/content.mjs';
-// This function runs in a private world. The only input for a mutation is
-// a numeric identifier bound to a real Node from the preceding observation.
-function inspect(index) {
-  const clean = s => (s || '').replace(/\s+/gu, ' ').trim();
-  const visible = el => el?.getClientRects().length && getComputedStyle(el).visibility === 'visible';
-  const target = a => {
-    try {
-      const url = new URL(a.href);
-      if (url.origin !== location.origin || url.pathname !== location.pathname || !url.hash) return null;
-      return document.getElementById(decodeURIComponent(url.hash.slice(1)));
-    } catch {
-      return null;
-    }
-  };
-  const unsafe = () =>
-    !!document.querySelector(
-      'input[type=password],input[autocomplete^="cc-"],input[autocomplete="one-time-code"]',
-    );
-  if (unsafe()) return null;
-  let focus;
-  if (index >= 0) {
-    const old = globalThis.galamaNodes?.[index];
-    globalThis.galamaNodes = undefined;
-    if (
-      !old ||
-      !old.el.isConnected ||
-      !visible(old.el) ||
-      clean(old.el.innerText) !== old.label ||
-      old.el.href !== old.href
-    )
-      return null;
-    if (old.kind === 'expand') {
-      const box = old.el.parentElement;
-      if (box?.localName !== 'details' || box.open) return null;
-      box.open = true;
-      if (!box.open || !visible(box)) return null;
-      focus = box;
-    } else if (old.kind === 'section') {
-      focus = target(old.el);
-      if (!visible(focus)) return null;
-    } else return null;
-    focus.scrollIntoView({ block: 'start', behavior: 'instant' });
-    const bounds = focus.getBoundingClientRect();
-    if (bounds.top >= innerHeight || bounds.bottom < 0) return null;
-  }
-  const body = document.querySelector('main,[role=main],article,.document') || document.body;
-  if (!body) return null;
-  const nodes = [];
-  for (const el of document.querySelectorAll('a[href],details:not([open]) > summary:first-of-type')) {
-    if (!visible(el) || el.closest('form,[contenteditable=true]') || el.hasAttribute('download')) continue;
-    const label = clean(el.innerText);
-    if (!label || label.length > 130 || (el.href || '').length > 2048) continue;
-    const kind = el.localName === 'summary' ? 'expand' : target(el) ? 'section' : 'follow';
-    nodes.push({ el, label, kind, href: el.href });
-    if (nodes.length >= 550) break;
-  }
-  globalThis.galamaNodes = nodes;
-  const focused = focus && clean((focus.innerText?.length > 80 ? focus : focus.parentElement)?.innerText);
-  return {
-    title: clean(document.title).slice(0, 160),
-    body: body.innerText.slice(0, 160000),
-    focused: focused?.slice(0, 3500),
-    controls: nodes.map(({ label, kind, href }, key) => ({ key, label, kind, href })),
-  };
-}
+import { inspect } from './web-dom.mjs';
 
 function choices(page, current, visited, used, goal) {
   const origin = new URL(current).origin;
   const links = new Map();
+  const inputs = webInputs(goal);
+  const find = inputs.find(
+    item => item.kind === 'find' && !used.has([current, 'find', item.label].join('|')),
+  );
+  if (find && page.body.toLowerCase().includes(find.label.toLowerCase())) {
+    const id = [current, 'find', find.label].join('|');
+    links.set(id, { kind: 'find', label: find.label, id, key: -2, score: 2000 });
+  }
   for (const row of page.controls) {
     try {
       if (sensitive(row.label) || unsafeRoute.test(row.label)) continue;
       const { kind, label, key } = row;
-      const href = kind === 'expand' ? current : interactiveUrl(row.href, origin);
+      if (kind === 'siteSearch') {
+        const search = inputs.find(
+          item => item.kind === kind && !used.has([origin, kind, item.label].join('|')),
+        );
+        if (!search || visited.size >= 5) continue;
+        const href = searchAddress(row.href, row.name, search.label, origin);
+        if (visited.has(href)) continue;
+        const id = [origin, kind, search.label].join('|');
+        if (!links.has(id)) links.set(id, { id, kind, label: search.label, href, key, score: 2500 });
+        continue;
+      }
+      const href = kind === 'expand' || kind === 'section' ? current : interactiveUrl(row.href, origin);
       if (kind === 'follow' && (visited.has(href) || visited.size >= 5)) continue;
       const id = [current, kind, href, label].join('|');
       if (links.has(id) || used.has(id)) continue;
@@ -98,18 +62,30 @@ function choices(page, current, visited, used, goal) {
 }
 
 export async function interactive(context, request, signal, progress) {
-  const host = await openPublic(context, request, signal, interactiveUrl);
+  const searches = new Set();
+  const validate = (url, origin) =>
+    searches.has(url) ? publicPage(url, origin) : interactiveUrl(url, origin);
+  const host = await openPublic(context, request, signal, validate);
+  let goal = request.goal;
   const pages = [],
     visited = new Set(),
     used = new Set();
   let current, view;
-  async function inspectPage(index = -1) {
+  async function inspectPage(index = -1, term = '', beforeNavigation = false) {
     signal.throwIfAborted();
-    ensure(Number.isSafeInteger(index) && index >= -1 && index < 550, '网页选项已过期。');
-    // Source and index are local constants and numbers. Never execute text
-    // from a website, the model or the user's message.
-    const page = await host.inspect('(' + inspect.toString() + ')(' + index + ')');
+    ensure(Number.isSafeInteger(index) && index >= -2 && index < 550, '网页选项已过期。');
+    // Only a checked numeric index and base64-encoded literal enter the
+    // private world. They are data, never selectors or executable fragments.
+    const encoded = Buffer.from(term, 'utf8').toString('base64');
+    const page = await host.inspect('(' + inspect.toString() + ')(' + index + ',"' + encoded + '")');
     signal.throwIfAborted();
+    if (beforeNavigation) {
+      ensure(host.current() === current && page?.matched, '网页元素未能回读，未继续访问。');
+      // Keep the actual focused control visible before navigation replaces it.
+      await delay(480, undefined, { signal });
+      return;
+    }
+    ensure(!page?.missing, '本页未找到可见且完整的指定原文。');
     ensure(
       host.current() === current && page && page.body.length >= 6,
       '网页已变化，含敏感表单或无法读取。请手动核对。',
@@ -125,16 +101,17 @@ export async function interactive(context, request, signal, progress) {
         .join('\n');
     }
     ensure(![page.title, page.body, page.focused || ''].some(sensitive), '网页可能含敏感信息，已停止。');
+    host.expose();
     return page;
   }
-  async function observe(index) {
-    const page = await inspectPage(index);
-    const body = (page.focused ? page.focused + '\n' : '') + excerpt(page.body, request.goal);
+  async function observe(index, term) {
+    const page = await inspectPage(index, term);
+    const body = (page.focused ? page.focused + '\n' : '') + excerpt(page.body, goal);
     view = {
       title: page.title,
       url: current,
       body,
-      choices: choices(page, current, visited, used, request.goal),
+      choices: choices(page, current, visited, used, goal),
     };
     return view;
   }
@@ -150,17 +127,33 @@ export async function interactive(context, request, signal, progress) {
     await visit(host.url);
     return {
       links: pages,
-      observe: () => view,
+      frame: host.frame,
+      observe: (nextGoal, refresh) => {
+        if (!refresh) return view;
+        goal = nextGoal;
+        return observe();
+      },
       async perform(choice) {
         ensure(view.choices.includes(choice) && !used.has(choice.id), '网页选项已过期。');
         const currentPage = await inspectPage();
-        const fresh = choices(currentPage, current, visited, used, request.goal).find(
-          c => c.key === choice.key,
-        );
-        ensure(fresh?.id === choice.id, '网页选项已改变，已停止。');
+        const fresh = choices(currentPage, current, visited, used, goal).find(c => c.key === choice.key);
+        ensure(fresh?.id === choice.id && fresh?.href === choice.href, '网页选项已改变，已停止。');
         used.add(choice.id);
         signal.throwIfAborted();
+        if (choice.kind === 'siteSearch') {
+          await inspectPage(choice.key, choice.label, true);
+          searches.add(choice.href);
+          await visit(choice.href);
+          ensure(current === choice.href, '搜索落点发生变化，请手动核对。');
+          pages.at(-1).title = '站内搜索 · ' + choice.label;
+          return '已填入并回读「' + choice.label + '」，已打开同站搜索结果。';
+        }
+        if (choice.kind === 'find') {
+          await observe(choice.key, choice.label);
+          return '已在本页找到并定位「' + choice.label + '」。';
+        }
         if (choice.kind === 'follow') {
+          await inspectPage(choice.key, '', true);
           await visit(choice.href);
           return '已打开并回读「' + view.title + '」';
         }

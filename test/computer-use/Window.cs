@@ -22,6 +22,8 @@ internal sealed class WindowProbe : Form
     private static extern IntPtr SendMessage(IntPtr hwnd,uint message,IntPtr wParam,IntPtr lParam);
     private readonly TextBox title = new TextBox(), body = new TextBox(), stale = new TextBox();
     private readonly Button preview = new Button(), deny = new Button(), noChange = new Button();
+    private readonly CheckBox match = new CheckBox(), wrap = new CheckBox(), blocked = new CheckBox();
+    private readonly RadioButton up = new RadioButton(), down = new RadioButton();
     private readonly TabControl tabs = new TabControl();
     private readonly Label status = new Label();
     private volatile int clicks;
@@ -29,13 +31,13 @@ internal sealed class WindowProbe : Form
     private readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer();
     protected override bool ShowWithoutActivation { get { return true; } }
 
-    private WindowProbe(bool controlled)
+    private WindowProbe(bool controlled, string externalName)
     {
-        Text = "Galama window test";
+        Text = externalName ?? "Galama window test";
         StartPosition = FormStartPosition.Manual;
         Location = new Point(20,20);
         FormBorderStyle = FormBorderStyle.FixedToolWindow;
-        ClientSize = new Size(350,340);
+        ClientSize = new Size(350,410);
         Opacity = 0.01;
         ShowInTaskbar = false;
         title.AccessibleName="标题";
@@ -61,16 +63,69 @@ internal sealed class WindowProbe : Form
         tabs.TabPages.Add("详情");
         tabs.TabPages.Add("忽略");
         Controls.Add(tabs);
-        limit.Interval=controlled ? 150000 : 15000;
+        match.Text="区分大小写";
+        wrap.Text="自动换行";
+        wrap.Checked=true;
+        blocked.Text="同步数据";
+        up.Text="向上";
+        up.Checked=true;
+        down.Text="向下";
+        int x=5;
+        foreach(Control c in new Control[]{match,wrap,blocked,up,down})
+        {
+            c.SetBounds(x%330,320+32*(x/330),103,28);
+            Controls.Add(c);
+            x+=110;
+        }
+        limit.Interval=controlled || externalName!=null ? 180000 : 18000;
         limit.Tick+=delegate {Close();};
         Shown+=delegate {
             IntPtr first=title.Handle;
             limit.Start();
-            Thread t = new Thread(new ThreadStart(delegate {Test(first,controlled);}));
+            Thread t = new Thread(new ThreadStart(delegate {
+                if(externalName==null)Test(first,controlled);
+                else External();
+            }));
             t.IsBackground=true;
             t.SetApartmentState(ApartmentState.MTA);
             t.Start();
         };
+    }
+
+    private void External()
+    {
+        Console.WriteLine("READY");
+        Console.Out.Flush();
+        string command;
+        while ((command=Console.ReadLine())!=null)
+        {
+            if (command=="BLANK" || command=="SLOW" || command=="NORMAL")
+            {
+                Invoke(new MethodInvoker(delegate {
+                    if(command=="BLANK")Hide();
+                    if(command=="NORMAL")Show();
+                    Console.WriteLine("OK");
+                    Console.Out.Flush();
+                    if(command=="SLOW")
+                    {
+                        Console.WriteLine("CAPTURING");
+                        Console.Out.Flush();
+                        Thread.Sleep(3000);
+                    }
+                }));
+                continue;
+            }
+            if(command!="READ")break;
+            Invoke(new MethodInvoker(delegate {
+                Console.WriteLine(String.Join("|",new string[] {
+                    Desktop.Encode(title.Text),Desktop.Encode(body.Text),clicks.ToString(),
+                    tabs.SelectedIndex.ToString(),match.Checked?"1":"0",wrap.Checked?"1":"0",down.Checked?"1":"0"
+                }));
+                Console.Out.Flush();
+            }));
+        }
+        code = 0;
+        BeginInvoke(new MethodInvoker(Close));
     }
 
     private static int Pick(string line, string label)
@@ -108,7 +163,15 @@ internal sealed class WindowProbe : Form
             string switched = w.Perform(Pick(available,"详情"),"");
             if(switched.Contains(Desktop.Encode("详情")) || !switched.Contains(Desktop.Encode("概览")))throw new Exception("selection not verified");
             Invoke(new MethodInvoker(delegate {if(tabs.SelectedIndex!=1)throw new Exception("tab state mismatch");}));
-            string one = w.Perform(Pick(switched,"标题"),"小狐娘");
+            if(switched.Contains(Desktop.Encode("同步数据")))throw new Exception("unexpected option");
+            string checkedBox=w.Perform(Pick(switched,"区分大小写"),"");
+            string uncheckedBox=w.Perform(Pick(checkedBox,"自动换行"),"");
+            string direction=w.Perform(Pick(uncheckedBox,"向下"),"");
+            Invoke(new MethodInvoker(delegate {
+                if(!match.Checked || wrap.Checked || !down.Checked || up.Checked || blocked.Checked)
+                    throw new Exception("local selection mismatch");
+            }));
+            string one = w.Perform(Pick(direction,"标题"),"小狐娘");
             string two = w.Perform(Pick(one,"内容"),"窗口测试");
             string three = w.Perform(Pick(two,"预览"),"");
             if(clicks!=1 || three.Contains(Desktop.Encode("预览"))) throw new Exception("click not verified");
@@ -168,7 +231,8 @@ internal sealed class WindowProbe : Form
     {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        using(WindowProbe f=new WindowProbe(args.Length==1 && args[0]=="window"))
+        using(WindowProbe f=new WindowProbe(args.Length==1 && args[0]=="window",
+            args.Length==2 && args[0]=="external" ? args[1] : null))
         {
             Application.Run(f);
             f.limit.Dispose();

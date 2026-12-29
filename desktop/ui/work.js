@@ -81,6 +81,7 @@ function createCards({ openPanel, jobAction }) {
     if (opts.length) return actions(...opts);
   }
   function jobTitle(j) {
+    if (j.livePaused) return j.note;
     const extra =
       scheduled(j) && j.at
         ? dateStamp(j.at)
@@ -101,7 +102,7 @@ function createCards({ openPanel, jobAction }) {
       const text = [j.target, j.at ? dateStamp(j.at) : '', j.note].filter(Boolean).join('\n');
       n.append(element('div', 'summary', text));
     }
-    const c = controls(j, true);
+    const c = j.kind === 'computer' && j.state === 'running' ? null : controls(j, true);
     if (c) n.append(c);
     return n;
   }

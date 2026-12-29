@@ -6,6 +6,8 @@ import { trackReading } from './reading.js';
 import { updateProfile } from './profile.js';
 import { panes } from './panels.js';
 import { dialogContents } from './dialogs.js';
+import { command, controlBar } from './control.js';
+import { createViewer } from './video.js';
 import { createCards } from './work.js';
 import { act, bridge } from './bridge.js';
 import { $, element, svg, span, toast, safely, btn, icon } from './dom.js';
@@ -82,8 +84,10 @@ const theme = matchMedia('(prefers-color-scheme: dark)');
 const sid = () => state.space.id;
 const myTurns = () => state.typing.filter(t => t.space === sid());
 const setFocus = () => {
-  if (!sheet.open && (!mini || mini.isWriting())) area.focus({ preventScroll: true });
+  if ($('amend').hidden && !sheet.open && (!mini || mini.isWriting())) area.focus({ preventScroll: true });
 };
+const live = controlBar({ refresh, openPanel, focus: setFocus });
+const viewer = mini ? null : createViewer(jobAction);
 function resize() {
   area.style.height = '36px';
   area.style.height = Math.max(36, area.scrollHeight) + 'px';
@@ -296,6 +300,8 @@ async function refresh() {
         attach();
       }
       state = data;
+      live.render(state);
+      viewer?.(state);
       if (changed) {
         showFiles = 8;
         showPast = 12;
@@ -358,7 +364,11 @@ async function send() {
   resize();
   try {
     const a = attachment;
-    if (!a && /^\/new-(bunny|galama)$/.test(goal)) {
+    const steering = state.control && !a && !state.reference && command(goal);
+    if (steering) {
+      await live.send(steering);
+      if (sid() === space && area.value === message) await act('draft', { space, text: '' });
+    } else if (!a && /^\/new-(bunny|galama)$/.test(goal)) {
       await act('reset', { space });
       await act('draft', { space, text: '' });
     } else await act('send', { goal, space, attachment: a?.id, reference: state.reference });
@@ -624,10 +634,14 @@ function setup() {
     if (e.clientX < r.left || e.clientY < r.top || e.clientX > r.right || e.clientY > r.bottom) closePanel();
   };
   document.onkeydown = safely(e => {
-    if (e.isComposing || sheet.open) return;
+    if (e.isComposing || composing || sheet.open || e.defaultPrevented) return;
     if (mini) {
       if (e.key === 'Escape') mini.escape();
       return;
+    }
+    if (state?.control && e.key === 'Escape') {
+      e.preventDefault();
+      return live.send({ operation: 'stop' });
     }
     if (e.ctrlKey && ['n', 'k', ',', 'f'].includes(e.key)) {
       e.preventDefault();
