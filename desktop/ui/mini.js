@@ -63,7 +63,9 @@ export function createMini() {
         const j = data.jobs.find(job => job.id === n.job && job.kind !== 'turn');
         return { id: j?.id, space: n.space, n: n.n, title: j?.title || n.title, sub: n.body };
       });
-    return active.concat(unread).slice(0, 5);
+    // Keep the latest reply reachable even with five or more ongoing jobs.
+    if (!unread.length) return active.slice(0, 5);
+    return [unread[0], ...active, ...unread.slice(1)].slice(0, 5);
   }
   function measure() {
     const width = expanded || writing ? 410 : 170;

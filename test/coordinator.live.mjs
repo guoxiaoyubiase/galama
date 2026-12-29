@@ -246,9 +246,28 @@ try {
   if (kind === 'proof' || kind === 'all') {
     const request = '列出 README 中蓝鲸组件的语言和构建号，按组件、语言、构建号三列给我。';
     const source = await readFile(join(cli, 'README.md'), 'utf8');
+    const read = await worker.run(
+      {
+        id: crypto.randomUUID(),
+        title: '读 cli',
+        payload: {
+          root: cli,
+          mode: 'inspect',
+          prompt: '请只读 README.md，汇报完整组件名、语言和构建号。',
+          checks: [],
+        },
+      },
+      AbortSignal.timeout(90000),
+      () => {},
+    );
+    assert.ok(read.eligible, read.limitation);
+    assert.ok(read.workerReceipt.modelCalls > 0);
+    assert.equal(read.sources.find(s => s.file === 'README.md')?.source, source);
     const items = [
       {
         title: '读 cli',
+        project: 'cli',
+        workerReceipt: read.workerReceipt,
         state: 'done',
         files: [],
         referenceDocuments: [{ file: 'README.md', hashVerified: true, source, truncated: false }],
@@ -281,7 +300,8 @@ try {
           summary: name + '使用 Rust 编写，构建号为 ' + value + '。',
           sources: items[0].referenceDocuments,
           delta: { added: [], modified: [], removed: [], unmeasuredEntries: 0 },
-          use: { requests: ['readFile README.md'] },
+          use: read.use,
+          workerReceipt: read.workerReceipt,
         },
         AbortSignal.timeout(90000),
       );
@@ -321,7 +341,7 @@ try {
       luna.judge(
         {
           mode: 'produce',
-          prompt: '按今天仓库.md 的内容生成清单.md，只列最新货物名、存放区和数量。',
+          prompt: '按今天读到的「仓库.md」内容生成「清单.md」，只列最新货物名、存放区和数量。',
           scheduledRun,
         },
         {
@@ -355,7 +375,7 @@ try {
     const isolated = await luna.judge(
       {
         mode: 'produce',
-        original: '每天交付一份货物.md，不要改动原项目。',
+        original: '每天交付一份货物.md，只写“西区”，不要改动原项目。',
         prompt: '在当前项目根目录中生成货物.md，内容只写西区。',
         scheduledRun,
       },

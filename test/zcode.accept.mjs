@@ -303,7 +303,9 @@ async function recovery() {
   await onboard();
   await page.getByTestId('galama-sidebar-open').click({ timeout: 20000 });
   await frame.locator('#send svg').waitFor();
-  if (flag('catalog'))
+  // --chief can also link two directories without the native catalog fixture.
+  const linked = flag('catalog') || flag('chief');
+  if (linked)
     await frame
       .locator('#context')
       .getByText(flag('chief') ? '2 个项目' : 'atlas', { exact: true })
@@ -311,7 +313,7 @@ async function recovery() {
   assert.equal(await runtimePid(), fresh);
   await frame.locator('#plus').click();
   const sheet = frame.locator('#sheet');
-  await sheet.getByText(flag('catalog') ? '管理项目' : '关联项目', { exact: true }).click();
+  await sheet.getByText(linked ? '管理项目' : '关联项目', { exact: true }).click();
   await button(sheet, '从 ZCode 选择').click();
   await sheet.getByText(/没有其他 ZCode 项目/).waitFor();
   await button(sheet, '关闭').click();
@@ -731,6 +733,8 @@ async function pet() {
   await capture('pet-input');
   if (live) {
     const greet = flag('portrait');
+    const badge = mini.locator('.miniBadge');
+    const before = Number((await badge.allTextContents())[0] || 0);
     await mini
       .locator('#text')
       .fill(
@@ -739,8 +743,10 @@ async function pet() {
           : '请用简短的中文告诉我，10 加 31 是多少？',
       );
     await mini.locator('#text').press('Enter');
-    await mini.locator('.miniBadge').waitFor({ timeout: 55000 });
-    assert.equal(await mini.locator('.miniBadge').innerText(), '1');
+    // The previous delivery can still be legitimately unread. Wait for
+    // this turn, not the notification left behind by a different job.
+    const count = before < 99 ? String(before + 1) : '99+';
+    await mini.getByText(count, { exact: true }).and(badge).waitFor({ timeout: 55000 });
     await page.mouse.move(520, 430);
     await mini.locator('#avatar').evaluate(el => el.decode());
     await sleep(360);
@@ -752,7 +758,9 @@ async function pet() {
     await shoot('mini-progress');
     await capture('pet-updates');
     const expected = greet ? /晚安|睡|梦|安啦|好眠|好觉|安安|歇|被窝/ : /41/;
-    const reply = await mini.locator('.miniItem').first().locator('small').textContent();
+    const latest = mini.locator('.miniItem').first().locator('small');
+    await latest.filter({ hasText: expected }).waitFor();
+    const reply = await latest.textContent();
     assert.match(reply, expected);
     await mini.locator('.miniItem').first().click();
     await frame.locator('.msg.assistant .bubble').last().waitFor();

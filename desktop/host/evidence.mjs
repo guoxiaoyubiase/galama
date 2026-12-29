@@ -28,6 +28,25 @@ function divide(strings, limit) {
   return result;
 }
 
+// A search can visit several files before finding the answer. Retain the
+// actual reads named by checks or the final report first. The report can
+// order candidates, never introduce another file or its contents.
+export function sourcePlan(reads, files, changed, requested, summary) {
+  const priority = file =>
+    requested.has(file) ? 0 : summary.includes(file) ? 1 : summary.includes(basename(file)) ? 2 : 3;
+  const eligible = [...new Set(reads)].filter(file => files.has(file) && !changed.has(file));
+  const names = eligible.sort((a, b) => priority(a) - priority(b)).slice(0, 12);
+  const excerpts = divide(
+    names.map(file => files.get(file).source.slice(0, 15000)),
+    45000,
+  );
+  return names.map((file, i) => ({
+    file,
+    source: excerpts[i],
+    truncated: excerpts[i].length < files.get(file).source.length,
+  }));
+}
+
 export async function evidence(db, job, remoteSnapshot, signal) {
   const deps = inputs(db, job),
     perPart = Math.floor(24000 / Math.max(1, deps.length));

@@ -1,9 +1,10 @@
 // ZCode's headless CLI only. Neither this module nor the chat engine calls the
 // desktop session API. Each attempt gets its own HOME, project snapshot and logs.
 import { trackActivity } from './activity.mjs';
+import { sourcePlan } from './evidence.mjs';
 import { mkdir, writeFile, readFile, copyFile, realpath, lstat, rm, access } from 'node:fs/promises';
 import { basename, dirname, join, relative } from 'node:path';
-import { InputError, ensure, workerReply, jsonReply } from '../shared/spec.mjs';
+import { InputError, ensure, workerReply, jsonReply, relativeFile } from '../shared/spec.mjs';
 import { reviewTier } from '../vendor/minimax/review-tier.js';
 import { verifyDelivery } from './review.mjs';
 import { remoteProject } from '../shared/scope.mjs';
@@ -139,7 +140,17 @@ function workingPaths(job, snapshot) {
     if (inside(scratch, path) && !sensitive(name)) known.push(path.replaceAll('\\', '/'));
     if (known.length >= 6) break;
   }
-  return { directory, known };
+  const targets = new Set();
+  if (job.mode === 'produce') {
+    for (const check of job.checks || []) {
+      if (check.kind !== 'file_exists') continue;
+      const file = relativeFile(check.file);
+      if (!request.includes(file.toLowerCase()) || sensitive(file)) continue;
+      targets.add(join(scratch, file).replaceAll('\\', '/'));
+      if (targets.size >= 6) break;
+    }
+  }
+  return { directory, known, targets: targets.size ? [...targets] : undefined };
 }
 
 export function instruction(job, repair, resize, snapshot) {
@@ -153,7 +164,7 @@ export function instruction(job, repair, resize, snapshot) {
         ' 的根目录副本。项目名仅为标识，不是子文件夹。不要再查找同名目录或在路径前加项目名。'
       : '',
     workspace
-      ? 'workspace.directory 是本次工作副本根目录。文件工具的 file_path 用该副本内的绝对路径。workspace.known 只列出本机已确认存在且本步点名的文件，读取这些文件时直接把给出的路径传给 Read。其他相对路径也从该目录拼接。不得使用根目录以外的路径。工具使用绝对路径，但最终回报、正文和 files 只能使用项目内相对路径。'
+      ? 'workspace.directory 是本次工作副本根目录。文件工具的 file_path 用该副本内的绝对路径。workspace.known 只列出本机已确认存在且本步点名的文件，读取这些文件时直接把给出的路径传给 Read。workspace.targets 是本步明确点名的交付路径，用 Write 或 Edit 时原样复制对应的 file_path，不要自己改写路径。其他相对路径也从该目录拼接。不得使用根目录以外的路径。工具使用绝对路径，但最终回报、正文和 files 只能使用项目内相对路径。'
       : '',
     inspect
       ? '只读分析，必须用 Read 检查能支撑结论的文件原文，不能写入。summary 是用户直接看到的报告。提取原文字段时逐字保留完整名称（含类别后缀）、版本号、编号前导零和大小写，不用简称，不额外转换数值。'
@@ -262,12 +273,33 @@ export async function originalProof(root, files, signal) {
   }
   return { ...result, originalPathsVerifiedUnchanged: unchanged };
 }
-// UUID runs of digits separated by dashes can look like payment card
-// numbers when absolute paths are included in a worker prompt. Use an
-// unambiguous directory spelling without relaxing the content check.
+// Keep paths short for Win7 and for tools that copy absolute paths.
+// Avoid UUID separators and long digit groups. mkdir is exclusive, so a
+// collision stops a job before the workspace is touched.
 export function runDirectory(dir, id) {
   ensure(/^[\da-f-]{36}$/i.test(id), '任务编号无效。');
-  return join(dir, 'runs', id.replaceAll('-', '_'));
+  return join(dir, 'runs', 'w' + digest(id).slice(0, 12));
+}
+
+// Stop the CLI's upward configuration discovery inside this disposable
+// attempt. The private profile is writable for its own logs. Only edit
+// tasks get write access to the working copy. Never retry unrestricted.
+export async function prepareWorkspace(base, bundle, mode) {
+  ensure(mode === 'inspect' || mode === 'produce', '任务模式无效。');
+  const scratch = join(base, 'work');
+  const user = join(base, 'home');
+  await mkdir(scratch);
+  await mkdir(user);
+  await mkdir(join(base, '.git'));
+  await writeFile(join(base, '.env'), '', { flag: 'wx' });
+  const flags = [
+    '--permission',
+    '--allow-fs-read=' + base,
+    '--allow-fs-read=' + join(bundle, 'glm'),
+    '--allow-fs-write=' + user,
+  ];
+  if (mode === 'produce') flags.push('--allow-fs-write=' + scratch);
+  return { scratch, user, flags };
 }
 
 export class Worker {
@@ -287,16 +319,14 @@ export class Worker {
     const round = repair?.round ?? 1;
     ensure(Number.isInteger(round) && round > 0 && round <= plan.limit + 1, '超出授权的返工次数。');
     const base = runDirectory(this.dir, job.id);
-    const scratch = join(base, 'work'),
-      user = join(base, 'home'),
-      results = join(this.dir, 'outputs', job.id, String(round));
+    const results = join(this.dir, 'outputs', job.id, String(round));
     const cli = join(this.bundle, 'glm', 'zcode.cjs');
     ensure(digest(await readFile(cli)) === cliHash, '缺少已验证的 ZCode 命令行引擎，请检查安装包。');
     await access(this.exe);
     await mkdir(dirname(base), { recursive: true });
     await mkdir(base, { recursive: false });
-    await mkdir(scratch);
     try {
+      const { scratch, user, flags } = await prepareWorkspace(base, this.bundle, mode);
       progress('正在准备独立工作副本');
       const remote = remoteProject(root);
       if (remote)
@@ -402,6 +432,7 @@ export class Worker {
         const r = await runChild(
           this.exe,
           [
+            ...flags,
             cli,
             '--prompt',
             prompt,
@@ -497,26 +528,20 @@ export class Worker {
       const sources = [];
       const requested = new Set(checks.map(c => c.file));
       if (trigger) requested.add(trigger.file);
-      const names = [...new Set(reads.map(read => relative(scratch, read).replaceAll('\\', '/')))].sort(
-        (a, b) => Number(requested.has(b)) - Number(requested.has(a)),
-      );
-      const sourceLimit = Math.max(3, requested.size);
-      for (const key of names) {
+      const names = reads.map(read => relative(scratch, read).replaceAll('\\', '/'));
+      for (const entry of sourcePlan(names, before.files, changed, requested, report.summary)) {
+        signal.throwIfAborted();
+        const key = entry.file;
         const info = before.files.get(key);
-        if (!info || sources.length >= sourceLimit || changed.has(key)) continue;
         const bytes = await readFile((await target(scratch, key)).file);
         if (digest(bytes) === info.digest) {
-          const content = asText(bytes),
-            limit = Math.floor(45000 / sourceLimit);
           sources.push({
-            file: key,
+            ...entry,
             hashVerified: true,
             projectDigest:
               root && !baselines.has(key) && (!attachment || key !== '附件-' + attachment.name)
                 ? info.digest
                 : undefined,
-            source: content.slice(0, limit),
-            truncated: content.length > limit,
             bytes: bytes.length,
           });
         }

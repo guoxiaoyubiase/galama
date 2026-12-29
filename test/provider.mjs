@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, mkdir, writeFile, readFile, realpath, rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { prepareProfile } from '../desktop/host/zcode.mjs';
+import { prepareProfile, prepareWorkspace } from '../desktop/host/zcode.mjs';
 
 const program = process.env.GALAMA_TEST_RUNTIME;
 assert.ok(program, 'Set GALAMA_TEST_RUNTIME to the built application directory.');
@@ -16,11 +16,12 @@ const fixture = await mkdtemp(join(root, 'provider-'));
 const bundle = join(program, 'resources');
 try {
   for (const level of ['low', 'medium', 'high']) {
-    const profile = join(fixture, level);
-    const scratch = join(profile, 'scratch');
+    const base = join(fixture, level);
+    await mkdir(base);
+    const mode = level === 'medium' ? 'produce' : 'inspect';
+    const { scratch, user: profile, flags } = await prepareWorkspace(base, bundle, mode);
     const model = 'gpt-6-luna';
     const env = await prepareProfile(profile, bundle, 'local-test-only', model, level);
-    await mkdir(scratch);
     const config = JSON.parse(await readFile(env.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE, 'utf8'));
     let observe;
     const got = new Promise(resolve => {
@@ -55,13 +56,14 @@ try {
       proc = spawn(
         join(program, 'ZCode-Win7.exe'),
         [
+          ...flags,
           join(bundle, 'glm', 'zcode.cjs'),
           '--prompt',
           'Return the number 2.',
           '--cwd',
           scratch,
           '--mode',
-          'guarded',
+          mode === 'inspect' ? 'guarded' : 'edit',
           '--no-color',
         ],
         {

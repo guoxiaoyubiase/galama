@@ -7,17 +7,24 @@ import { mkdtemp, mkdir, writeFile, readFile, rm, realpath } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runAssignment } from '../desktop/host/rework.mjs';
-import { runBuild, testManifest } from '../desktop/host/build.mjs';
+import { runBuild, runChild, testManifest } from '../desktop/host/build.mjs';
 import { scan, verifiedFile } from '../desktop/host/files.mjs';
 import { digest, sensitive } from '../desktop/shared/content.mjs';
 import { Store } from '../desktop/host/store.mjs';
-import { instruction, incompleteReason, originalProof, runDirectory } from '../desktop/host/zcode.mjs';
+import {
+  instruction,
+  incompleteReason,
+  originalProof,
+  runDirectory,
+  prepareWorkspace,
+} from '../desktop/host/zcode.mjs';
 
 test('digit-heavy task IDs do not trip the credential check on absolute CLI paths', () => {
   const id = '70128848-4075-4184-8735-41547061ad30';
   const dir = process.cwd();
   assert.ok(sensitive('/runs/' + id + '/work'));
   const base = runDirectory(dir, id);
+  assert.ok(basename(base).length <= 14);
   assert.notEqual(base, runDirectory(dir, id.slice(0, -1) + '1'));
   assert.throws(() => runDirectory(dir, '../' + id.slice(3)));
   const scratch = join(base, 'work');
@@ -61,6 +68,17 @@ test('the selected project is the current directory; incomplete reports give a b
   assert.deepEqual(spec.workspace, { directory: scratch.replaceAll('\\', '/'), known: [expected] });
   assert.match(launch, /绝对路径/);
   assert.doesNotMatch(launch, /private-parent|hidden\.md/);
+  const output = { file: '笔记.md', kind: 'file_exists' };
+  const job = {
+    prompt: '按原文新建笔记.md',
+    mode: 'produce',
+    checks: [output, output, { ...output, file: '其他.md' }],
+  };
+  const specFor = task =>
+    JSON.parse(instruction(task, null, null, { scratch, files: new Map() }).split('\n').at(-1));
+  assert.deepEqual(specFor(job).workspace.targets, [join(scratch, output.file).replaceAll('\\', '/')]);
+  assert.equal(specFor({ ...job, mode: 'inspect' }).workspace.targets, undefined);
+  assert.throws(() => specFor({ ...job, checks: [{ ...output, file: '../笔记.md' }] }));
   const long = instruction({ root: process.cwd(), prompt: '检查两个组件', context: '示例"'.repeat(10000) });
   assert.match(long, /检查两个组件/);
   assert.match(long, /已省略/);
@@ -75,6 +93,52 @@ test('the selected project is the current directory; incomplete reports give a b
 const exe = process.env.GALAMA_TEST_RUNTIME
   ? join(process.env.GALAMA_TEST_RUNTIME, process.env.GALAMA_TEST_EXE || 'ZCode-Win7.exe')
   : process.execPath;
+
+test('the CLI can only write its own logs and an approved edit copy', async t => {
+  const parent = await realpath(process.env.GALAMA_TEST_DIR || tmpdir());
+  const dir = await mkdtemp(join(parent, 'galama-path-'));
+  t.after(async () => {
+    assert.equal(await realpath(dir), dir);
+    assert.ok(dirname(dir) === parent && basename(dir).startsWith('galama-path-'));
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
+  const bundle = join(dir, 'runtime');
+  await mkdir(join(bundle, 'glm'), { recursive: true });
+  const original = join(dir, 'original.txt');
+  await writeFile(original, 'unchanged');
+  const neighbor = join(dir, 'similar');
+  await mkdir(neighbor);
+  for (const mode of ['inspect', 'produce']) {
+    const base = join(dir, '工作 区 ' + mode);
+    await mkdir(base);
+    const { scratch, user, flags } = await prepareWorkspace(base, bundle, mode);
+    const copy = join(scratch, '副本.txt');
+    await writeFile(copy, 'in');
+    const script = [
+      'const [mode,copy,log,original,other]=process.argv.slice(1);',
+      "const {writeFileSync:write,readFileSync:read}=require('node:fs');",
+      "const assert=require('node:assert/strict');",
+      "const blocked=fn=>assert.throws(fn,{code:'ERR_ACCESS_DENIED'});",
+      "assert.equal(read(copy,'utf8'),'in');write(log,'ok');",
+      "blocked(()=>read(original));blocked(()=>write(original,'out'));blocked(()=>write(other,'out'));",
+      "if(mode==='mode=inspect') blocked(()=>write(copy,'out'));else write(copy,'out');",
+    ].join('\n');
+    const log = join(user, 'attempt.txt');
+    await runChild(
+      exe,
+      [...flags, '-e', script, 'mode=' + mode, copy, log, original, join(neighbor, 'stray.txt')],
+      {
+        cwd: scratch,
+        env: { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR, ELECTRON_RUN_AS_NODE: '1' },
+        signal: AbortSignal.timeout(15000),
+      },
+    );
+    assert.equal(await readFile(original, 'utf8'), 'unchanged');
+    assert.equal(await readFile(copy, 'utf8'), mode === 'inspect' ? 'in' : 'out');
+    assert.equal(await readFile(log, 'utf8'), 'ok');
+    await assert.rejects(readFile(join(neighbor, 'stray.txt')), { code: 'ENOENT' });
+  }
+});
 
 async function setup(t, options = {}) {
   const parent = await realpath(process.env.GALAMA_TEST_DIR || tmpdir());

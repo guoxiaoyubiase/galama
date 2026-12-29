@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { digest } from '../desktop/shared/content.mjs';
 import { execute } from '../desktop/host/execute.mjs';
-import { evidence } from '../desktop/host/evidence.mjs';
+import { evidence, sourcePlan } from '../desktop/host/evidence.mjs';
 import { instruction } from '../desktop/host/zcode.mjs';
 import { serviceSkills, listSkills, skillName } from '../desktop/shared/skills.mjs';
 import { Assistant } from '../desktop/host/assistant.mjs';
@@ -725,4 +725,26 @@ test('the host only budgets report rereads when the original card requires an ex
   assert.equal(testPlan.state, 'waiting');
   assert.equal(testPlan.payload.repairLimit, 0);
   assert.doesNotMatch(testPlan.payload.approval, /重新读取/);
+});
+
+test('review keeps late reads and never accepts a file mentioned only by the worker', () => {
+  const files = new Map(Array.from({ length: 20 }, (_, i) => ['docs/' + i + '.md', { source: '内容' + i }]));
+  for (let i = 0; i < 6; i++) files.get('docs/' + i + '.md').source = 'a'.repeat(18000);
+  files.set('unread.md', { source: 'not opened' });
+  const reads = [...files.keys()].slice(0, -1);
+  const changed = new Set(['docs/18.md']);
+  const plan = sourcePlan(
+    [...reads, 'docs/19.md', 'outside.md'],
+    files,
+    changed,
+    new Set(['docs/5.md']),
+    '答案在 docs/19.md，请看 docs/18.md、unread.md、outside.md。',
+  );
+  assert.equal(plan.length, 12);
+  assert.equal(plan[0].file, 'docs/5.md');
+  assert.deepEqual(plan[1], { file: 'docs/19.md', source: '内容19', truncated: false });
+  assert.equal(plan.filter(s => s.file === 'docs/19.md').length, 1);
+  assert.ok(plan.every(s => reads.includes(s.file) && !changed.has(s.file)));
+  assert.equal(plan.reduce((sum, s) => sum + s.source.length, 0) <= 45000, true);
+  assert.ok(plan.find(s => s.file === 'docs/1.md').truncated);
 });
