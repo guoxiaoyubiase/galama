@@ -21,7 +21,7 @@ function activity(request) {
   return 'ZCode · ' + verbs[item.kind] + (name && name !== '.' ? ' ' + name : '');
 }
 
-export function trackActivity(base, scratch, model, progress, signal) {
+export function trackActivity(base, scratch, model, progress, signal, afterEdit) {
   const dir = join(base, '.zcode', 'cli', 'rollout');
   const cursors = new Map();
   const result = { model, calls: 0, tokens: 0, tools: [], reads: [], requests: [] };
@@ -91,6 +91,7 @@ export function trackActivity(base, scratch, model, progress, signal) {
     }
   }
   async function read(final) {
+    const offset = result.tools.length;
     const names = await readdir(dir, { recursive: true }).catch(() => []);
     for (const name of names.filter(f => f.endsWith('.jsonl')).slice(0, 4))
       await consume(join(dir, name), final);
@@ -100,6 +101,14 @@ export function trackActivity(base, scratch, model, progress, signal) {
         last = label;
         progress(label);
       }
+      // A tool call is only a hint to inspect the working copy. Only the
+      // Host can decide if the files actually changed and are safe to keep.
+      if (
+        !final &&
+        afterEdit &&
+        result.tools.slice(offset).some(t => ['Write', 'Edit', 'MultiEdit'].includes(t))
+      )
+        await afterEdit();
     }
   }
   timer = setInterval(() => {

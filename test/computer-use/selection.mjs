@@ -66,11 +66,7 @@ try {
     assert.ok(after.sequence >= before.sequence + 2);
     assert.equal(after.bytes.readUInt16BE(), 0xffd8);
     assert.ok(!after.bytes.equals(before.bytes));
-    const [x, y] = after.pointer;
-    assert.ok(
-      x > 0 && x < 0.86 && y > 0.01 && y < 0.08,
-      'tip must fall in the first field: ' + after.pointer,
-    );
+    await win.checkPointer('TITLE', after.pointer);
     assert.deepEqual((await session.frame()).pointer, after.pointer);
     const refresh = await session.frame(after.sequence);
     assert.ok(refresh.bytes && refresh.sequence > after.sequence, 'older viewers need the complete frame');
@@ -128,11 +124,7 @@ try {
     );
     const changed = await session.frame(settled.sequence);
     assert.ok(changed.bytes && changed.sequence > settled.sequence);
-    const [left, top] = changed.pointer;
-    assert.ok(
-      left > 0.01 && left < 0.31 && top > 0.78 && top < 0.85,
-      'tip must stay on the lower checkbox through DPI conversion: ' + changed.pointer,
-    );
+    await win.checkPointer('MATCH', changed.pointer);
     assert.deepEqual(await session.frame(changed.sequence), { same: true });
     console.log('PASS static frames, refresh on action and full-frame pointer', changed.pointer);
     console.log(

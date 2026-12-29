@@ -694,3 +694,60 @@ test('dispatch shows the original goal separately and sends the same tool instru
     assert.equal(f.app.detail(id).instructions, undefined);
   }
 });
+
+test('a late window service at startup gets a full reconnect interval and keeps the same receipt', async t => {
+  let available = false;
+  const f = await fixture(t, {
+    progress: p => {
+      assert.equal(p.command, 'cmd');
+      if (!available) throw Error('window not yet attached');
+      return { status: 'completed', body: '延迟接回的答案' };
+    },
+  });
+  const id = await f.send();
+  await f.approve(id);
+  await f.restart();
+  await f.tick(86400000);
+  assert.equal(f.app.db.job(id).state, 'scheduled');
+  assert.equal(f.app.db.job(id).payload.blocked, false);
+  assert.match(f.app.db.job(id).note, /重连/);
+  await f.tick(90000);
+  assert.equal(f.app.db.job(id).state, 'scheduled');
+  available = true;
+  await f.tick();
+  assert.equal(f.app.db.job(id).state, 'done');
+  assert.match(f.app.db.job(id).note, /延迟接回/);
+  assert.equal(f.write.length, 1);
+  assert.equal(f.app.snapshot().messages.filter(m => m.job === id).length, 1);
+});
+test('after an offline timeout or ending observation, rejoin by command without dispatch or broad history', async t => {
+  let status = 'unknown';
+  const f = await fixture(t, {
+    progress: p => {
+      assert.equal(p.command, 'cmd');
+      assert.ok(!p.approved && !p.prompt);
+      return { status, body: '在原回合完成' };
+    },
+  });
+  const id = await f.send();
+  await f.approve(id);
+  await f.tick();
+  await f.tick(210000);
+  assert.equal(f.app.db.job(id).state, 'attention');
+  assert.equal(f.app.detail(id).canReconnect, true);
+  await f.restart();
+  status = 'running';
+  const retry = { id, rev: f.app.db.job(id).rev };
+  await f.act('retry', retry);
+  await assert.rejects(f.act('retry', retry), /变化/);
+  assert.equal(f.app.db.job(id).state, 'scheduled');
+  await f.act('stop', { id, rev: f.app.db.job(id).rev });
+  assert.equal(f.app.detail(id).canReconnect, true);
+  status = 'completed';
+  await f.act('retry', { id, rev: f.app.db.job(id).rev });
+  assert.equal(f.app.db.job(id).state, 'done');
+  assert.equal(f.app.detail(id).canReconnect, false);
+  assert.equal(f.write.length, 1);
+  assert.equal(f.app.db.jobs("kind='session'").length, 1);
+  assert.ok(!f.calls.some(c => c.op === 'messages'));
+});

@@ -1,7 +1,14 @@
 import { verifyInfo } from './work.js';
 import { act } from './bridge.js';
 import { element, para, section, row, btn, field, actions, rule, dateStamp, span, toast } from './dom.js';
-import { states, scheduled, needed, effortLabels, modelProfiles, defaultModel } from '../shared/labels.mjs';
+import {
+  stateLabel,
+  scheduled,
+  needed,
+  effortLabels,
+  modelProfiles,
+  defaultModel,
+} from '../shared/labels.mjs';
 
 export async function worklineDialog(ui, p, { add, small, title }) {
   const { state, showPanel, closePanel, ask, refresh, back, sid } = ui;
@@ -21,10 +28,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     title = question ? '回答问题' : '换任务接手';
     add(
       para(j.title, 'ink'),
-      para(
-        question ||
-          '结束原任务并将工作交给新的 ZCode 任务。保留事项、验收条件、已保存的草稿和后续步骤。未完成的一轮将停止。',
-      ),
+      para(question || '先停止原任务，核对可保留的草稿。新的 ZCode 任务会接手原要求、验收条件和后续步骤。'),
       answer,
       para(
         question
@@ -36,7 +40,14 @@ export async function worklineDialog(ui, p, { add, small, title }) {
         btn(
           question ? '提交回答' : '确认交接',
           null,
-          () => execute('handoff', { space: j.space, id: j.id, rev: j.rev, answer: answer.value }),
+          () =>
+            execute('handoff', {
+              space: j.space,
+              id: j.id,
+              rev: j.rev,
+              scope: j.handoffScope,
+              answer: answer.value,
+            }),
           'primary',
         ),
       ),
@@ -83,7 +94,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     for (const j of jobs) {
       const sub = [
         state.spaces.find(x => x.id === j.space)?.title,
-        states[j.state],
+        stateLabel(j),
         j.period,
         j.at ? dateStamp(j.at) : '',
       ]
@@ -150,7 +161,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
           row(
             'activity',
             item.title,
-            states[item.state] + ' · ' + item.note,
+            stateLabel(item) + ' · ' + item.note,
             showPanel('detail', { id: item.id }),
           ),
         );
@@ -162,7 +173,7 @@ export async function worklineDialog(ui, p, { add, small, title }) {
     if (previous.length)
       add(
         section('工作记录'),
-        ...previous.map(x => row('activity', x.title, states[x.state], showPanel('detail', { id: x.id }))),
+        ...previous.map(x => row('activity', x.title, stateLabel(x), showPanel('detail', { id: x.id }))),
       );
     add(
       rule(),

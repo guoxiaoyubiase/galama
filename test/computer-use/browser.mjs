@@ -8,6 +8,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { webSurfaces } from '../../desktop/main/web-surfaces.mjs';
 import { webClient } from '../../desktop/host/web-client.mjs';
+import { resumeOperation } from '../../desktop/host/operation.mjs';
 import { runComputer } from '../../desktop/host/computer.mjs';
 import { Previews } from '../../desktop/host/previews.mjs';
 import { createHash } from 'node:crypto';
@@ -25,6 +26,8 @@ app.whenReady().then(async () => {
   const search = process.argv.includes('--search');
   const tabs = process.argv.includes('--tabs');
   const history = process.argv.includes('--history');
+  const resume = process.argv.includes('--resume');
+  const explore = process.argv.includes('--explore');
   const luna = live
     ? new Luna(apiKey, { onUsage: r => calls.push(r.model) })
     : {
@@ -102,6 +105,13 @@ app.whenReady().then(async () => {
         url +
         ' 点击「math — Mathematical functions」，再返回上一页，浏览器前进，最后页内查找「Return the floor of x」，引用这一句，说明对应函数。';
     }
+    if (explore) {
+      assert.ok(live);
+      payload.goal =
+        '请在 ' +
+        url +
+        ' 这个目录自主查找 Python 的 math 模块和 zipfile 模块。先实际进入 math 模块的文档阅读介绍，然后从原目录找到 zipfile 的独立文档，阅读后用两句概括各自用途并分别引用两份文档的英文原文。';
+    }
     const engine = {
       previews: new Previews(),
       luna,
@@ -112,6 +122,30 @@ app.whenReady().then(async () => {
       },
     };
     const job = { id: 'web', space: 'public', kind: 'computer', payload };
+    if (resume) {
+      const abort = new AbortController();
+      let log;
+      await assert.rejects(
+        runComputer({
+          engine,
+          job,
+          signal: abort.signal,
+          progress(_note, _goal, record) {
+            if (record?.next === 1) {
+              log = record;
+              abort.abort();
+            }
+          },
+        }),
+        { name: 'AbortError' },
+      );
+      assert.equal(log?.page, docs + 'math.html');
+      assert.equal(BaseWindow.getAllWindows().length, 0);
+      const next = resumeOperation({ ...job, state: 'interrupted', payload: { ...payload, operation: log } });
+      assert.ok(!next.approved);
+      assert.equal(next.url, log.page);
+      job.payload = { ...next, approved: true };
+    }
     const current = () => engine.previews.current(job.space, engine.control?.snapshot());
     const frames = new Set();
     const positions = new Set();
@@ -146,7 +180,7 @@ app.whenReady().then(async () => {
     const result = await run;
     assert.ok(!result.attention, result.summary);
     assert.ok(frames.size >= 2, 'expected changing browser frames, received ' + frames.size);
-    assert.ok(positions.size >= 2, 'expected two cursor positions, got ' + positions.size);
+    assert.ok(positions.size >= (resume ? 1 : 2), 'missing cursor positions, got ' + positions.size);
     assert.ok(!JSON.stringify(result).includes('"pointer":'));
     console.log('PASS local viewport cursor positions', positions.size);
     assert.deepEqual(await engine.previews.pull(ref, current), { hidden: true });
@@ -164,7 +198,38 @@ app.whenReady().then(async () => {
       assert.match(result.headline, /statistics/i);
       assert.match(result.headline, /math/i);
       assert.ok(result.quote);
-      console.log('PASS two retained tabs, scroll both ways, return, text lookup and citation', calls);
+      assert.ok(result.links.every(l => l.quote?.length >= 6));
+      assert.notEqual(result.links[0].quote, result.links[1].quote);
+      console.log(
+        'PASS two retained tabs, scroll both ways, return, text lookup and separate citations',
+        calls,
+      );
+    } else if (resume) {
+      assert.deepEqual(
+        result.links.map(p => p.url),
+        [docs + 'math.html'],
+      );
+      assert.equal(result.receipts.length, 2);
+      assert.match(result.summary, /已打开并回读[\s\S]*已定位并回读「floor\(x\)」/i);
+      assert.match(result.quote, /floor of x|largest integer/i);
+      console.log('PASS interrupted web task, fresh tab at approved URL, no replay of first link', calls);
+    } else if (explore) {
+      assert.deepEqual(
+        result.links.map(p => p.url),
+        [docs, docs + 'math.html', docs + 'zipfile.html'],
+      );
+      assert.match(result.summary, /已返回上层文档/);
+      assert.match(result.headline, /math/i);
+      assert.match(result.headline, /zipfile/i);
+      assert.ok(result.quote);
+      assert.equal(result.links[0].quote, undefined);
+      assert.ok(result.links[1].quote);
+      assert.equal(result.links[2].quote, result.quote);
+      assert.notEqual(result.links[1].quote, result.quote);
+      console.log(
+        'PASS browser retained one separate verified quotation per branch of the same public index',
+        calls,
+      );
     } else if (history) {
       assert.match(result.summary, /已后退[\s\S]*已前进[\s\S]*已在本页找到/);
       assert.match(result.quote, /floor of x/i);

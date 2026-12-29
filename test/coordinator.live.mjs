@@ -152,7 +152,7 @@ try {
       'PASS fixture remote project via ZCode service contract, real approved CLI revision and syntax check, no remote write',
     );
   } else if (kind !== 'attachment') await app.act({ action: 'connect' });
-  if (kind === 'pause') {
+  if (['pause', 'shutdown', 'takeover', 'takeover-chat', 'resume-chat'].includes(kind)) {
     await app.act({ action: 'settings', values: { review: true } });
     await send(
       '请只派一个 ZCode 任务，在 cli 的工作副本里生成两份文件。先写 pine.md，正文为「青松 163」。然后重新读取 pine.md 和 README.md，生成 summary.md，正文依次包含青松编号、组件全名和构建号。保留两份文件，交付即可。',
@@ -165,30 +165,95 @@ try {
       () => existsSync(first) || !['queued', 'running'].includes(app.db.job(j.id).state),
       'first write',
     );
+    if (kind === 'resume-chat') {
+      await until(() => {
+        const active = app.db.job(j.id);
+        return active.state !== 'running' || active.payload.checkpoint?.files?.length;
+      }, 'autosave while CLI is still running');
+      const live = app.db.job(j.id);
+      assert.equal(live.state, 'running', live.note);
+      const draft = live.payload.checkpoint.files.find(f => f.title === 'pine.md');
+      assert.match((await verifiedFile(draft)).toString(), /163/);
+      assert.equal(app.db.get('SELECT count(*) AS n FROM files WHERE job=?', j.id).n, 0);
+      assert.equal(app.inflight.has(j.id), true);
+      console.log('PASS live checkpoint verified from the detached copy before shutdown');
+    }
     const running = app.db.job(j.id);
     assert.equal(running.state, 'running', running.note);
     assert.match(await readFile(first, 'utf8'), /163/);
-    await app.act({ action: 'pause', id: j.id, rev: app.db.job(j.id).rev });
+    let id;
+    const quit = kind === 'shutdown' || kind === 'resume-chat';
+    if (quit) {
+      await app.close();
+      app = new Assistant(config);
+      await app.tick();
+      assert.equal(app.inflight.size, 0);
+      assert.equal(filter('assignment').length, 1);
+    } else if (kind === 'takeover-chat') {
+      await send(
+        '请换一个新任务接手这项还在执行的工作，按原要求继续写，保留 pine.md，summary.md 最后一行加上「交接完成」。',
+        { job: j.id },
+      );
+      const offer = filter('manage').at(-1);
+      assert.equal(offer?.state, 'waiting', app.db.job(j.id).note);
+      assert.equal(offer.payload.action, 'handoff');
+      assert.equal(offer.payload.ref, j.id);
+      assert.ok(offer.payload.handoffScope);
+      assert.equal(filter('assignment').length, 1);
+      await app.act({ action: 'approve', id: offer.id, rev: offer.rev });
+      id = app.db.job(j.id).payload.successor;
+      assert.ok(id, app.db.job(offer.id).note);
+      assert.equal(app.db.job(id).payload.freshSession, true);
+      assert.equal(app.db.job(id).payload.approved, true);
+      console.log('PASS single chat approval while the original CLI was still active');
+    } else if (kind === 'takeover') {
+      id = await app.act({
+        action: 'handoff',
+        id: j.id,
+        rev: app.db.job(j.id).rev,
+        answer: '接着写，保留已有的 pine.md，summary.md 最后一行加上「交接完成」。',
+      });
+      assert.equal(app.db.job(id).state, 'waiting');
+      assert.equal(app.db.job(id).payload.freshSession, true);
+      assert.equal(app.db.job(j.id).payload.successor, id);
+    } else {
+      await app.act({ action: 'pause', id: j.id, rev: app.db.job(j.id).rev });
+    }
     await finish();
     const stopped = app.db.job(j.id);
-    assert.equal(stopped.state, 'paused');
+    assert.equal(stopped.state, quit ? 'interrupted' : kind.startsWith('takeover') ? 'stopped' : 'paused');
     assert.ok(stopped.payload.checkpoint?.files?.length, stopped.note);
     const pine = stopped.payload.checkpoint.files.find(f => f.title === 'pine.md');
     assert.match((await verifiedFile(pine)).toString(), /163/);
     assert.equal(app.db.get('SELECT count(*) AS n FROM files WHERE job=?', j.id).n, 0);
     assert.ok(!existsSync(first) && !existsSync(join(cli, 'pine.md')));
     console.log(
-      'PASS actual mid-write pause preserving',
+      'PASS actual mid-write ' + kind + ' preserving',
       stopped.payload.checkpoint.files.length,
       'unpublished drafts',
     );
     await app.close();
     app = new Assistant(config);
     const paused = app.db.job(j.id);
-    const id = await app.act({ action: 'continue', id: j.id, rev: paused.rev });
-    const next = app.db.job(id);
-    assert.equal(next.payload.previous, j.id);
-    await approve(next);
+    if (kind === 'resume-chat') {
+      await send('请从草稿继续这个中断的任务，按原来的要求完成两份文件。', { job: j.id });
+      const offer = filter('manage').at(-1);
+      assert.equal(offer?.state, 'waiting');
+      assert.equal(offer.payload.action, 'handoff');
+      assert.equal(offer.payload.ref, j.id);
+      assert.match(offer.payload.approval, /1 份草稿|2 份草稿/);
+      assert.equal(filter('assignment').length, 1);
+      await app.act({ action: 'approve', id: offer.id, rev: offer.rev });
+      id = filter('assignment').at(-1).id;
+      assert.equal(app.db.job(id).payload.approved, true);
+    } else if (kind !== 'takeover-chat') {
+      id ??= await app.act({ action: kind === 'shutdown' ? 'retry' : 'continue', id: j.id, rev: paused.rev });
+      const next = app.db.job(id);
+      assert.ok(!next.payload.approved);
+      assert.match(next.note, /草稿/);
+      await approve(next);
+    }
+    assert.equal(app.db.job(id).payload.previous, j.id);
     await finish();
     const result = app.db.job(id);
     assert.equal(result.state, 'done', result.note);
@@ -196,6 +261,7 @@ try {
     assert.equal(files.length, 2);
     const content = (await verifiedFile(files.find(x => x.title === 'summary.md'))).toString();
     for (const term of ['青松', '163', '蓝鲸', '378']) assert.ok(content.includes(term));
+    if (kind.startsWith('takeover')) assert.match(content, /交接完成/);
     assert.ok(!existsSync(join(cli, 'pine.md')) && !existsSync(join(cli, 'summary.md')));
     console.log('PASS restart and approval resumed both files with independent review and no project writes');
   }

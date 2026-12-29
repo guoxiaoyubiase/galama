@@ -16,9 +16,10 @@ import {
   namedWindow,
   namedControls,
   requestText,
+  needsVisibleText,
 } from './control-policy.mjs';
 import { Duplex, interruptible } from './duplex.mjs';
-const steps = 12;
+import { operationLimit as steps, operationRecord, resumePrefix } from './operation.mjs';
 const string = { type: 'string' };
 const format = {
   type: 'json_schema',
@@ -47,7 +48,7 @@ const guide = {
   notepad:
     '本次只向新建的空白记事本写入草稿。选择 write，将一次写完的完整正文放入 value。summary 和 quote 始终留空。',
   browser:
-    'page 切换到给定的标签页，previous 仅用于对照此前已访问的网页，最后引用当前页。对照多个网页应分别说明各自信息。scroll 滚动，history 返回已访问页面。这三种动作和 find 不算点击次数，不必为它们另点链接。follow 打开同站链接，section 定位页内标题，expand 展开原生折叠项。siteSearch 在网页站内搜索框查询该选项给出的原词，find 在当前页定位该原词。这两个选项只在用户明确要求时出现，按顺序先操作再引用。禁止打开无关链接、下载或操作其他表单。value 始终留空。仅在全部完成时填中文结论 summary 和可逐字核对的当前 body 连续原文 quote，6 至 120 字，英文最多 18 词。',
+    'page 切换到给定的标签页，previous 仅用于对照此前已访问的网页，最后引用当前页。对照多个网页应分别说明各自信息。scroll 滚动，history 返回已访问页面。自主查找时，如当前文档缺少所需资料，可用 backtrack 返回上层已读文档，改走其他相关链接。这些动作和 find 不算点击次数，不必为它们另点链接。follow 打开同站链接，section 定位页内标题，expand 展开原生折叠项。siteSearch 在网页站内搜索框查询该选项给出的原词，find 在当前页定位该原词。这两个选项只在用户明确要求时出现，按顺序先操作再引用。禁止打开无关链接、下载或操作其他表单。value 始终留空。仅在全部完成时填中文结论 summary 和可逐字核对的当前 body 连续原文 quote，6 至 120 字，英文最多 18 词。',
 };
 
 async function decide(luna, request, view, history, checks, signal, correction = false) {
@@ -72,10 +73,20 @@ async function decide(luna, request, view, history, checks, signal, correction =
   // Only transmit option IDs that are still allowed. A tab's display
   // number and its operation ID are different namespaces.
   const allowed = [0, ...options.map(item => item.option)];
+  const sources = (view.previous || []).map(tab => tab.label);
   const schema = {
     ...format.schema,
     properties: { ...format.schema.properties, option: { type: 'integer', enum: allowed } },
   };
+  if (sources.length) {
+    schema.required = [...schema.required, 'otherQuotes'];
+    schema.properties.otherQuotes = {
+      type: 'object',
+      additionalProperties: false,
+      required: sources,
+      properties: Object.fromEntries(sources.map(label => [label, string])),
+    };
+  }
   const { output } = await interruptible(
     luna.request(
       {
@@ -83,6 +94,12 @@ async function decide(luna, request, view, history, checks, signal, correction =
           instructions +
           '\n' +
           guide[request.target] +
+          (sources.length
+            ? (view.pages
+                ? '\n每个已读标签页都要核对。'
+                : '\nprevious 包含返回上级目录之前已读的文档。逐页比较，对结论有帮助的每份文档都要给出原文。与需求无关的文档对应项留空。') +
+              'done 时 quote 引用当前页，otherQuotes 按 label 逐字引用对应 previous 的 text 原文，6 至 120 字，不要拼接或混用页面。其余动作 otherQuotes 每一项均为空字符串。'
+            : '') +
           '\noption 逐字复制当前 options 对应项的 option 编号。它与标签序号和步骤序号无关。只有 done 或 handoff 可以填 0。' +
           '\nremaining 是按用户原文核对后尚无回读的动作。clicks 表示还需几次网页操作，max 只表示上限，named 是尚未核实的指定目标。网页 follow、section、expand 各算一次。看到了正文也不能跳过明确要求的点击。无法匹配请交还，禁止为凑次数随意操作。',
         input: JSON.stringify({
@@ -114,6 +131,31 @@ async function decide(luna, request, view, history, checks, signal, correction =
   return plan;
 }
 
+// Bind every quotation directly to the corresponding filtered page.
+// The model supplies no addresses and cannot cite a different tab.
+export function citedPages(links, view, plan, quote) {
+  if (!view.previous?.length) return links;
+  const quotes = new Map([[view.url, quote]]);
+  for (const tab of view.previous) {
+    if (!view.pages && plan.otherQuotes?.[tab.label] === '') continue;
+    const evidence = text(plan.otherQuotes?.[tab.label], 160, '对照页原文');
+    ensure(
+      !sensitive(evidence) && !evidence.includes('[…]') && sourceMatch(tab.text, evidence),
+      '无法核实' + tab.label + '的原文，请核对后继续。',
+    );
+    ensure(!quotes.has(tab.url), '对照页地址重复，无法分别核实。');
+    quotes.set(tab.url, evidence);
+  }
+  ensure(
+    (!view.pages ||
+      (view.pages.filter(p => p.loaded).length === quotes.size &&
+        view.pages.every(p => !p.loaded || quotes.has(p.url)))) &&
+      [...quotes.keys()].every(url => links.some(link => link.url === url)),
+    '无法区分对照页的来源，已停止。',
+  );
+  return links.map(link => (quotes.has(link.url) ? { ...link, quote: quotes.get(link.url) } : link));
+}
+
 export async function runComputer({ engine, job, signal, progress }) {
   signal.throwIfAborted();
   const request = job.payload;
@@ -121,7 +163,8 @@ export async function runComputer({ engine, job, signal, progress }) {
   ensure(request.kind === 'computer' && request.approved === true, '本次电脑操作需要先确认。');
   ensure(['browser', 'window', 'notepad'].includes(target), '未识别的操作目标。');
   const goal = text(request.goal, 1400, '操作目标');
-  const readText = target === 'window' && request.readText === true && requestText(goal);
+  const readText = target === 'window' && request.readText === true && needsVisibleText(goal);
+  const shareText = readText && requestText(goal);
   if (target === 'browser') {
     const approved = approvedPages(request.url, goal);
     ensure(
@@ -129,8 +172,12 @@ export async function runComputer({ engine, job, signal, progress }) {
       '请重新核对多页对照的网址。',
     );
   } else ensure(!request.url, '本次操作只能有一个窗口目标。');
-  const history = [],
-    observed = [];
+  const prefix = resumePrefix(request);
+  const history = request.operation?.receipts.slice() || [];
+  const observed = [
+    ...history.slice(0, history.length - prefix.length).map(receipt => ({ verified: true, receipt })),
+    ...prefix,
+  ];
   const handoff = reason => ({
     attention: true,
     summary: [...history, reason].join('\n'),
@@ -166,8 +213,9 @@ export async function runComputer({ engine, job, signal, progress }) {
     opening,
     release,
     seenRevision = 0,
-    start = 0,
-    edits = 0;
+    start = observed.length - prefix.length,
+    edits = 0,
+    extraScans = 0;
 
   function validate(input, used) {
     // Once dispatched, this single write must finish with its own receipt.
@@ -175,7 +223,7 @@ export async function runComputer({ engine, job, signal, progress }) {
     ensure(target !== 'notepad' || !duplex.executing, '记事本正在写入，请等待回读后核对。');
     const next = text(input, 1400, '新目标');
     ensure(
-      target !== 'window' || readText || !requestText(next),
+      target !== 'window' || (readText && (!requestText(next) || shareText)) || !needsVisibleText(next),
       '读取界面文字需要单独批准，请停止后重新发起。',
     );
     ensure(
@@ -202,7 +250,16 @@ export async function runComputer({ engine, job, signal, progress }) {
     required = readbackPlan({ target, goal: next });
     start = history.length;
     edits++;
-    progress('已改用新目标，保留已核实的 ' + start + ' 步。', next);
+    progress('已改用新目标，保留已核实的 ' + start + ' 步。', next, { receipts: history.slice() });
+  }
+
+  function assistance(reason) {
+    if (engine.inflight?.has(job.id) && history.length < steps) {
+      duplex.askForHelp(reason);
+      engine.alert?.(job);
+      return null;
+    }
+    return { result: handoff(reason) };
   }
 
   const controls = () => required.named.filter(s => namedControls.has(s.kind));
@@ -213,33 +270,69 @@ export async function runComputer({ engine, job, signal, progress }) {
           ? engine.device.browserContext.interactive(request, combined, progress)
           : engine.device.native.session(target, combined, progress, {
               title: request.windowTitle,
+              original: request.operation?.window,
+              written: prefix.filter(row => row.kind === 'fill'),
               readText,
               names: controls(),
-              confirm: info => duplex.confirmWindow(info),
+              confirm: info =>
+                duplex.confirmWindow(readText && !shareText ? { ...info, statusOnly: true } : info),
             });
       surface = await opening;
+      if (request.operation?.window)
+        ensure(surface.binding === request.operation.window, '请核对原窗口，未执行后续动作。');
       release = engine.previews?.open(job, combined, surface.frame);
       duplex.selecting = false;
     }
     planning.throwIfAborted();
     const revision = duplex.revision;
-    const observedView = await surface.observe(
-      goal,
-      seenRevision !== revision,
-      target === 'window' ? controls() : undefined,
-    );
-    // A new duplex goal can withdraw the request to read visible labels.
-    const view =
-      target === 'window' && !(readText && requestText(goal))
-        ? { ...observedView, body: undefined }
-        : observedView;
-    planning.throwIfAborted();
-    seenRevision = revision;
-    ensure(
-      view.choices.every(c => !sensitive(c.label)),
-      '选项可能含敏感内容，已停止。',
-    );
-    const checks = preview(view);
+    let view, checks;
+    async function inspect(refresh) {
+      planning.throwIfAborted();
+      const raw = await surface.observe(goal, refresh, target === 'window' ? controls() : undefined);
+      planning.throwIfAborted();
+      seenRevision = revision;
+      ensure(
+        raw.choices.every(c => !sensitive(c.label)),
+        '选项可能含敏感内容，已停止。',
+      );
+      // A status-only wait is checked locally. Model access to visible
+      // labels also requires an explicit request to read the window.
+      view = target === 'window' && !(shareText && requestText(goal)) ? { ...raw, body: undefined } : raw;
+      checks = preview(view);
+      return raw;
+    }
+    const available = () => view.choices.some(c => eligible(c, checks));
+    let raw = await inspect(seenRevision !== revision);
+    const next = checks.named[0];
+    const missing = () =>
+      next?.kind === 'fill' ? '「' + (next.field || '输入框') + '」' : '「' + next.label + '」';
+    const waiting = next?.kind === 'wait';
+    const found = () =>
+      waiting ? readText && raw.body?.split(/\r?\n/).some(line => line.trim() === next.label) : available();
+    if (target === 'window' && next && history.length < steps && (surface.live || waiting)) {
+      // No model calls and no repeat clicks while the window is busy.
+      // Leave room below the helper's 48-scan cap for pauses and steering.
+      if (!found()) {
+        progress('正在等待' + missing() + (waiting ? '出现' : '可用'));
+        for (const ms of [300, 600, 1000, 1500, 2200]) {
+          if (extraScans >= 24) break;
+          await interruptible(delay(ms), planning);
+          extraScans++;
+          raw = await inspect(true);
+          if (found()) break;
+        }
+      }
+      if (!found()) return assistance('还没看到' + missing() + '。请核对窗口，准备好后点继续，或改口。');
+      if (waiting)
+        return {
+          choice: next,
+          value: '',
+          goal,
+          result: null,
+          display: '已在原窗口看到' + missing() + '。',
+          signature: JSON.stringify(['wait', next.label]),
+        };
+    }
     progress(history.length ? '正在根据回读核对下一步' : '正在核对已许可的操作目标');
     const incomplete = checks.clicks > 0 || checks.named.length > 0;
     const decideNow = correction =>
@@ -253,18 +346,19 @@ export async function runComputer({ engine, job, signal, progress }) {
       checks.clicks !== 0 &&
       checks.max !== 0
     ) {
-      plan = await decideNow(true);
+      await inspect(true);
+      if (available()) plan = await decideNow(true);
     }
     if (plan.action !== 'use' && incomplete) {
       const missing = checks.named.length
         ? '「' + checks.named[0].label + '」的操作'
         : '剩余 ' + checks.clicks + ' 次点击';
-      return { result: handoff('尚未核实' + missing + '，已停下，请手动核对。') };
+      return assistance('尚未核实' + missing + '。请核对后继续或改口。');
     }
     if (plan.action === 'handoff')
       return { result: handoff('剩余操作超出已确认范围，或无法确认结果。请手动核对。') };
     if (plan.action === 'done') {
-      if (readText && requestText(goal)) {
+      if (shareText && requestText(goal)) {
         const quote = text(plan.quote, 160, '界面原文');
         const answer = text(plan.summary, 1800, '界面说明');
         ensure(
@@ -277,16 +371,17 @@ export async function runComputer({ engine, job, signal, progress }) {
         );
         return { result: outcome(answer, { quote }) };
       }
-      if (!history.length || (edits && history.length === start && target !== 'browser'))
+      if (target !== 'browser' && (!history.length || (edits && history.length === start)))
         return { result: handoff('没有执行可核对的新动作，请检查窗口目标或操作要求。') };
       if (target !== 'browser') return { result: outcome() };
       const summary = text(plan.summary, 3000, '网页结论');
       const quote = text(plan.quote, 160, '网页原文');
       ensure(
-        !sensitive(summary) && !quote.includes('[…]') && sourceMatch(view.body, quote),
+        !sensitive(summary) && !sensitive(quote) && !quote.includes('[…]') && sourceMatch(view.body, quote),
         '无法核实该结论的网页原文，请手动查看。',
       );
-      return { result: outcome(summary, { links: surface.links, quote }) };
+      const links = citedPages(surface.links, view, plan, quote);
+      return { result: outcome(summary, { links, quote }) };
     }
     ensure(history.length < steps, '已达到 12 步操作上限，请核对进展后再继续。');
     const choice = Number.isSafeInteger(plan.option) && view.choices[plan.option - 1];
@@ -298,6 +393,7 @@ export async function runComputer({ engine, job, signal, progress }) {
     return {
       choice,
       value,
+      goal,
       result: null,
       signature: JSON.stringify([view.url, choice.kind, choice.label, value]),
       display:
@@ -307,7 +403,11 @@ export async function runComputer({ engine, job, signal, progress }) {
 
   async function perform(cmd) {
     const { choice, value } = cmd;
-    const receipt = await surface.perform(choice, value);
+    // Persist the dispatch boundary before the native call. Losing the
+    // receipt must never turn a possible effect into an automatic retry.
+    const wait = choice.kind === 'wait';
+    if (!wait) progress(cmd.display, undefined, { receipts: history.slice(), pending: true });
+    const receipt = wait ? cmd.display : await surface.perform(choice, value);
     combined.throwIfAborted();
     ensure(
       typeof receipt === 'string' && !!receipt.trim() && !sensitive(receipt),
@@ -322,11 +422,12 @@ export async function runComputer({ engine, job, signal, progress }) {
       receipt,
       ...(choice.kind === 'fill' ? { value } : {}),
     });
+    cmd.operation = operationRecord({ ...request, goal: cmd.goal }, history, observed.slice(start), surface);
     if (target === 'notepad') {
       if (release) await delay(800, undefined, { signal: combined });
       return { summary: receipt };
     }
-    preview(await surface.observe());
+    if (duplex.observation) duplex.observation.receipts = history.slice();
     return null;
   }
 
@@ -360,6 +461,7 @@ export async function runComputer({ engine, job, signal, progress }) {
     validate,
     revised,
     limit: steps,
+    prior: history.length,
   });
   engine.control = duplex;
   try {

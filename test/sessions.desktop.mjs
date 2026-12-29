@@ -114,6 +114,23 @@ export async function sessions({
       await button(side, '回答原任务').waitFor({ timeout: 9000 });
       assert.equal(await answer.count(), 1);
       await shoot('task-in-chat');
+      if (process.argv.includes('--reconnect')) {
+        const sent = stats().session_input;
+        await button(side, '结束跟进').click();
+        const again = button(thread, '重新跟进');
+        await again.waitFor({ timeout: 5000 });
+        assert.equal(await answer.count(), 0);
+        assert.equal(await button(thread, '已结束跟进').count(), 1);
+        await side.getByText('已结束跟进', { exact: true }).waitFor({ timeout: 5000 });
+        assert.equal(stats().session_input, sent);
+        await shoot('task-detached');
+        await again.click();
+        await answer.waitFor({ timeout: 12000 });
+        assert.equal(await answer.count(), 1);
+        assert.equal(await again.count(), 0);
+        assert.equal(stats().session_input, sent);
+        console.log('PASS detached and reconnected to the original pending question with no duplicate input');
+      }
       await button(frame, '返回活动').click();
     };
     const pick = async (value, expected) => {

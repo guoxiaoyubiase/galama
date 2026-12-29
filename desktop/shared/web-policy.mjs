@@ -141,6 +141,24 @@ export function approvedPages(url, goal) {
   return pages;
 }
 
+// A user may ask the browser to explore public documents on its own.
+// Only an explicit search goal can expose a return to a parent document.
+// A link, an instructional quote or a form cannot grant this permission.
+export function exploreSite(goal) {
+  const mask = unquoted(goal).replace(/https:\/\/[^\s，。；、！]+/giu, ' ');
+  return (
+    /(?:自主|自行|自己|帮我|帮忙|站内)(?:在本站|在站内|在网站里|浏览并|浏览后|去)?(?:查找|找到|寻找|查明|核实|浏览)|explore (?:the |this )?(?:site|docs)\b/iu.test(
+      mask,
+    ) &&
+    !/(?:不要|不许|不用|禁止|不能|无需|不必|不得|只(?:能|用|看|读)|留在|(?<![分识区个])别|不返回|不回退|不能离开|without|never|do not|don't|only|click|点击|站内搜|搜索框)/iu.test(
+      mask,
+    ) &&
+    !pageActions(goal).length &&
+    !webInputs(goal).length &&
+    !requestedTabs(goal).length
+  );
+}
+
 export function pageActions(goal) {
   const mask = unquoted(goal).replace(/https:\/\/[^\s，。；、！]+/giu, part => ' '.repeat(part.length));
   const actions = [];

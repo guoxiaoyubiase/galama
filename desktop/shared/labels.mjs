@@ -38,6 +38,13 @@ export const states = {
   archived: '已归档',
   routing: '正在回复',
 };
+// A local tracking card can stop while the original ZCode turn keeps
+// running. Keep the same distinction in chat, activity, detail and PET.
+export function stateLabel(job) {
+  if (job.canReconnect) return job.state === 'stopped' ? '已结束跟进' : '跟进中断';
+  if (job.successor) return job.kind === 'assignment' ? '已交接' : '已接续';
+  return states[job.state];
+}
 export const ongoing = j => ['running', 'queued', 'checking', 'blocked'].includes(j.state);
 export const needed = j => ['waiting', 'attention', 'interrupted'].includes(j.state) || !!j.obstacle;
 export const scheduled = j => ['scheduled', 'paused'].includes(j.state);

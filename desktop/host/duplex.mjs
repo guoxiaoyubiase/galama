@@ -48,8 +48,8 @@ export class Duplex {
   #window;
   #seen = [];
 
-  constructor({ job, signal, plan, perform, progress, validate, revised, limit }) {
-    Object.assign(this, { job, signal, plan, perform, progress, validate, revised, limit });
+  constructor({ job, signal, plan, perform, progress, validate, revised, limit, prior = 0 }) {
+    Object.assign(this, { job, signal, plan, perform, progress, validate, revised, limit, prior });
     this.selecting = job.payload.target === 'window';
     this._cancel_event.clear();
   }
@@ -67,9 +67,10 @@ export class Duplex {
       target: this.job.payload.target,
       goal: this._current_goal,
       paused: !this._resume_event.is_set(),
+      help: this.help,
       executing: this.executing,
       replacing: this.replacing,
-      count: this.#seen.length,
+      count: this.prior + this.#seen.length,
       limit: this.limit,
     };
   }
@@ -104,6 +105,20 @@ export class Duplex {
     }
   }
 
+  // Called only from the planning side. Advancing the revision makes
+  // MiniSkydive discard the current decision before it can be dispatched.
+  askForHelp(reason) {
+    this.signal.throwIfAborted();
+    ensure(
+      !this.executing && !this.closed && !this.replacing && this._resume_event.is_set(),
+      '当前操作已变化。',
+    );
+    this.revision++;
+    this.help = reason;
+    set_soft_pause(this, true);
+    this.progress(reason);
+  }
+
   async control(action, revision, text) {
     ensure(
       !this.closed && !this.signal.aborted && !this.replacing && revision === this.revision,
@@ -117,8 +132,9 @@ export class Duplex {
     }
     ensure(!this.selecting, '先核对目标窗口，或停止这次操作。');
     if (action === 'replace') {
-      const goal = this.validate(text, this.#seen.length + Number(this.executing));
+      const goal = this.validate(text, this.prior + this.#seen.length + Number(this.executing));
       this.replacing = true;
+      this.help = undefined;
       this.revision++;
       try {
         await submit_text(this, goal);
@@ -134,6 +150,7 @@ export class Duplex {
     const paused = action === 'pause';
     ensure((paused || action === 'resume') && paused === this._resume_event.is_set(), '暂停状态已改变。');
     this.revision++;
+    this.help = undefined;
     set_soft_pause(this, paused);
     if (paused) this.#planning?.abort();
     this.progress(
@@ -153,7 +170,6 @@ export class Duplex {
     if (event === 'action.emit') {
       this.executing = true;
       this.lastAction = value.display;
-      this.progress(value.display);
     }
     if (event === 'action.result') {
       this.executing = false;
@@ -161,6 +177,8 @@ export class Duplex {
       this.progress(
         value.receipt +
           (this.replacing ? ' 正在改用新目标。' : this._resume_event.is_set() ? '' : ' 已暂停。'),
+        undefined,
+        value.operation,
       );
     }
     if (event === 'task.completed') {

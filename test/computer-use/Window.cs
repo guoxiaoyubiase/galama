@@ -29,6 +29,8 @@ internal sealed class WindowProbe : Form
     private readonly ListBox choices = new ListBox();
     private readonly TreeView folders = new TreeView();
     private volatile int clicks;
+    private bool delayed;
+    private readonly System.Windows.Forms.Timer refresh = new System.Windows.Forms.Timer();
     private int code = 1;
     private readonly System.Windows.Forms.Timer limit = new System.Windows.Forms.Timer();
     protected override bool ShowWithoutActivation { get { return true; } }
@@ -53,7 +55,13 @@ internal sealed class WindowProbe : Form
         Button next = new Button();
         next.Text="下一页";
         next.Enabled=false;
-        preview.Click+=delegate {clicks++;status.Text="预览完成";next.Enabled=true;};
+        refresh.Interval=2200;
+        refresh.Tick+=delegate {refresh.Stop();status.Text="预览完成";next.Enabled=true;};
+        preview.Click+=delegate {
+            clicks++;
+            if(delayed){status.Text="正在预览";refresh.Start();}
+            else {status.Text="预览完成";next.Enabled=true;}
+        };
         next.Click+=delegate {clicks++;status.Text="第二页";};
         noChange.Click+=delegate {clicks++;};
         deny.Click+=delegate {clicks+=99;};
@@ -117,9 +125,10 @@ internal sealed class WindowProbe : Form
         string command;
         while ((command=Console.ReadLine())!=null)
         {
-            if (command=="BLANK" || command=="SLOW" || command=="NORMAL" || command=="MOVE")
+            if (command=="BLANK" || command=="SLOW" || command=="NORMAL" || command=="MOVE" || command=="DELAY")
             {
                 Invoke(new MethodInvoker(delegate {
+                    if(command=="DELAY")delayed=true;
                     if(command=="BLANK")Hide();
                     if(command=="NORMAL")Show();
                     if(command=="MOVE")Location = new Point(184,100);
@@ -131,6 +140,17 @@ internal sealed class WindowProbe : Form
                         Console.Out.Flush();
                         Thread.Sleep(3000);
                     }
+                }));
+                continue;
+            }
+            if(command=="MATCH-BOUNDS" || command=="TITLE-BOUNDS") {
+                Invoke(new MethodInvoker(delegate {
+                    Control c=command=="MATCH-BOUNDS"?(Control)match:title;
+                    Console.WriteLine(String.Join("|",new string[]{
+                        c.Left.ToString(),c.Top.ToString(),c.Right.ToString(),c.Bottom.ToString(),
+                        ClientSize.Width.ToString(),ClientSize.Height.ToString()
+                    }));
+                    Console.Out.Flush();
                 }));
                 continue;
             }
@@ -250,6 +270,15 @@ internal sealed class WindowProbe : Form
                 title.Clear();
                 DestroyWindow(blank);
             }));
+            WindowTarget retained = new WindowTarget(main);
+            retained.ExpectField("内容","窗口测试");
+            retained.Observe();
+            WindowTarget mismatch = new WindowTarget(main);
+            mismatch.ExpectField("内容","不是窗口测试");
+            Reject(delegate { mismatch.Observe(); });
+            WindowTarget missing = new WindowTarget(main);
+            missing.ExpectField("不存在的字段","缺失");
+            Reject(delegate { missing.Observe(); });
             WindowTarget second = new WindowTarget(main);
             int id = Pick(second.Observe(),"标题");
             string changed = second.Perform(id,"本机填写");

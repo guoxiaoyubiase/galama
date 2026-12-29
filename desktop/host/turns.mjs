@@ -11,10 +11,14 @@ import { connected, lineInput, projects } from './worklines.mjs';
 import { dispatchPayload } from './dispatch.mjs';
 import {
   canHandoff,
+  handoffScope,
+  sameHandoff,
   dependencyLinks,
   blockedState,
   pauseWork,
   repeatAssignment,
+  settleHandoff,
+  offerOperation,
   setLine,
 } from './coordinator.mjs';
 // Model turns resolve references in a conversation before publishing any work.
@@ -45,7 +49,10 @@ const mutable = (j, action) =>
         ? j.state === 'scheduled' ||
           (j.kind === 'assignment' && ['blocked', 'queued', 'running', 'checking'].includes(j.state))
         : action === 'continue'
-          ? j.state === 'paused'
+          ? j.state === 'paused' ||
+            (j.kind === 'assignment' &&
+              (j.state === 'interrupted' ||
+                (j.state === 'failed' && (j.draftCount || j.payload?.checkpoint?.files?.length))))
           : action === 'snooze'
             ? j.kind === 'reminder' && ['done', 'scheduled'].includes(j.state)
             : action === 'reschedule' &&
@@ -257,9 +264,23 @@ function planTimeChange(engine, item, payload) {
   payload.line = current.line;
   payload.root = current.root;
 }
-export function confirmChange(engine, job) {
-  const db = engine.db,
-    p = job.payload;
+export async function confirmChange(engine, job) {
+  const db = engine.db;
+  if (job.kind === 'manage' && job.payload.action === 'handoff') {
+    const original = db.job(job.payload.ref);
+    if (
+      original.space === job.space &&
+      sameHandoff(original, job.payload.refRev, job.payload.handoffScope) &&
+      canHandoff(original)
+    ) {
+      const ready = await settleHandoff(engine, original, job.payload.addition);
+      // Only advance the reference by our own pause + checkpoint. The
+      // confirmation card itself must still be the one the user approved.
+      ensure(!engine.closed && db.job(job.id).rev === job.rev, '交接已取消，请核对原任务。');
+      job = { ...job, payload: { ...job.payload, refRev: ready.rev } };
+    }
+  }
+  const p = job.payload;
   const result = db.tx(() => {
     if (job.kind === 'forget') {
       const m = db.memories(job.space).find(m => m.id === p.memoryId);
@@ -322,6 +343,11 @@ async function turnContext(engine, thread, p, input) {
   const cited = ref?.job ? db.job(ref.job) : null;
   const active = cited?.payload.line || currentLine(db, space, p.n, p.pin, input);
   const activities = ref ? (cited ? [cited] : []) : db.activities(space, active);
+  // Keep the approval fingerprints local, out of the model input.
+  for (const item of activities) {
+    if (item.kind === 'assignment' && item.state === 'running')
+      item.handoffScope = handoffScope(db.job(item.id));
+  }
   const context = db.context(space, p.n, activities, active);
   const scope = lineInput(db, space, active);
   const changes = !ref && context.memoryEnabled ? changesSinceReply(db, space, activities, scope) : null;
@@ -536,6 +562,16 @@ export async function route(engine, job, signal) {
       }
       if (step.kind === 'manage') {
         const item = activities[step.item - 1];
+        if (item?.kind === 'computer' && step.action === 'continue') {
+          ensure(
+            steps.length === 1 && !upload && !p.provider && (!cited || cited.id === item.id),
+            '请单独确认要接续的本机操作。',
+          );
+          const old = db.job(item.id);
+          ensure(old.space === job.space && old.rev === item.rev, '操作进度已变化，请先核对。');
+          jobs.push(offerOperation(engine, old));
+          continue;
+        }
         ensure(item && mutable(item, step.action), '这项工作当前无法这样更改，请在活动中核对。');
         ensure(!cited || item.id === cited.id, '引用和操作目标不一致，未更改任何工作。');
         payload.ref = item.id;
@@ -543,14 +579,19 @@ export async function route(engine, job, signal) {
         payload.title = step.title = actionLabels[step.action] + '「' + item.title + '」';
         if (step.action === 'reschedule') planTimeChange(engine, item, payload);
         else payload.content = '仅调整这项工作。';
-        if (step.action === 'handoff') {
+        if (step.action === 'handoff' || (step.action === 'continue' && item.kind === 'assignment')) {
+          // New continuation offers carry the full scope and go through
+          // exactly the same one-confirmation handoff as a clarification.
+          payload.action = 'handoff';
           ensure(steps.length === 1 && !upload, '请单独发送要交接的要求，不带附件。');
           const old = db.job(item.id),
             prev = old.payload;
           ensure(
-            old.rev === item.rev && connected(db, job.space, prev.root, prev.line),
+            sameHandoff(old, item.rev, item.handoffScope) && connected(db, job.space, prev.root, prev.line),
             '原任务已变化，请核对进度。',
           );
+          payload.refRev = old.rev;
+          payload.handoffScope = handoffScope(old);
           payload.addition = text(input, 1600, '补充要求');
           payload.freshSession =
             /(?:换(?:一|另)?个?(?:新)?(?:任务|会话|人|代理|助手|agent)|(?:新开|另开|启用新|交给新|另一个|新的?)(?:一?个)?(?:任务|会话|代理|助手|agent)|重新接手|fresh (?:session|agent)|new (?:worker|agent|session))/i.test(
@@ -564,6 +605,10 @@ export async function route(engine, job, signal) {
             payload.freshSession
               ? '确认后换新会话接手，按原要求、已保存的草稿和本次补充继续。'
               : '确认后按原范围、已保存的草稿和本次补充继续。条件允许时沿用原会话。',
+            old.state === 'running'
+              ? '确认时先暂停原任务，核对当时能保留的最新草稿。'
+              : prev.checkpoint?.files?.length &&
+                '本机已有 ' + prev.checkpoint.files.length + ' 份草稿，执行前会重新核对。',
             prev.approval,
           ]
             .filter(Boolean)

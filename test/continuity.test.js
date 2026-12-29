@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { Store } from '../desktop/host/store.mjs';
 import { continuity, saveWorker, restoreWorker } from '../desktop/host/continuity.mjs';
-import { stagePause, checkRevision } from '../desktop/host/zcode.mjs';
+import { stageDraft, checkRevision } from '../desktop/host/zcode.mjs';
 import { scan, verifiedFile } from '../desktop/host/files.mjs';
 
 async function sample(t) {
@@ -96,10 +96,10 @@ test('a pause retains only changed files, checks their preimages and discards an
   const dest = join(dir, 'private', 'draft');
   const draft = join(scratch, 'edit.md');
   await writeFile(draft, '新内容');
-  await stagePause(work, dest, () => false);
+  await stageDraft(work, dest, () => false);
   await assert.rejects(stat(dest), { code: 'ENOENT' });
   let rows;
-  await stagePause(work, dest, files => {
+  await stageDraft(work, dest, files => {
     rows = files;
     return true;
   });
@@ -112,8 +112,8 @@ test('a pause retains only changed files, checks their preimages and discards an
   await writeFile(row.path, '本机改动');
   await assert.rejects(verifiedFile(row), /已在其他程序中改变/);
   await writeFile(join(scratch, '.env'), 'ignore');
-  await assert.rejects(stagePause(work, join(dir, 'bad'), assert.fail), /不能核对/);
+  await assert.rejects(stageDraft(work, join(dir, 'bad'), assert.fail), /不能核对/);
   await rm(join(scratch, '.env'));
   await rm(draft);
-  await assert.rejects(stagePause(work, join(dir, 'bad'), assert.fail), /删除/);
+  await assert.rejects(stageDraft(work, join(dir, 'bad'), assert.fail), /删除/);
 });

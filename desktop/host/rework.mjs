@@ -29,7 +29,7 @@ function previous(db, job) {
     rows = (prior.payload.checkpoint?.files || []).map(f => ({
       ...f,
       resume: true,
-      issues: prior.payload.attempts?.at(-1)?.reason || '从上次暂停的草稿继续。',
+      issues: prior.payload.attempts?.at(-1)?.reason || '从上次保留的草稿继续。',
     }));
   }
   rows = rows.filter(f => !p.previousFile || p.previousFile === f.id);
@@ -52,25 +52,41 @@ function checkpoint(job, result, round) {
   };
 }
 
-function onPause(engine, job, round) {
+function draftSink(engine, job, round, state) {
   const { db } = engine,
     p = job.payload;
-  if (p.inputAttachment || p.noMemory || remoteProject(p.root)) return;
+  // Live edits, graceful exits and failed processes use the same scope
+  // and revocation checks as a saved worker. Recheck at commit as well.
+  if (!state || p.mode !== 'produce') return;
   function allowed() {
-    return !engine.closed && db.job(job.id).state === 'paused' && connected(db, job.space, p.root, p.line);
+    const row = db.job(job.id);
+    return (
+      state.permitted() &&
+      ['paused', 'running'].includes(row.state) &&
+      row.payload.root === p.root &&
+      row.payload.line === p.line &&
+      connected(db, job.space, p.root, p.line)
+    );
   }
   return {
     allowed,
-    save(files) {
+    save(files, live) {
       if (!allowed()) return false;
       const row = db.job(job.id);
       const saved = checkpoint(job, { files }, round);
-      db.change(row, 'paused', '已保留 ' + files.length + ' 份未验收的草稿，继续时会核对原件。', {
-        ...row.payload,
-        checkpoint: saved,
-        reviewInput: undefined,
-        gate: undefined,
-      });
+      db.change(
+        row,
+        row.state,
+        live
+          ? '已暂存 ' + files.length + ' 份草稿，仍在处理。'
+          : '已保留 ' + files.length + ' 份未验收的草稿，继续时会核对原件。',
+        {
+          ...row.payload,
+          checkpoint: saved,
+          reviewInput: undefined,
+          gate: undefined,
+        },
+      );
       return true;
     },
     failed() {
@@ -78,7 +94,7 @@ function onPause(engine, job, round) {
       const row = db.job(job.id);
       db.change(
         row,
-        'paused',
+        row.state,
         row.payload.checkpoint
           ? '未能核对新草稿，已保留上一轮版本。'
           : '未能核对草稿，继续时将从原要求开始。',
@@ -183,9 +199,10 @@ export async function runAssignment(engine, job, signal) {
   for (let round = 1; round <= limit + 1; round++) {
     current();
     const state = p.reviewOnly ? undefined : continuity(db, job, repair);
+    const drafts = draftSink(engine, job, round, state);
     const result = p.reviewOnly
       ? await recheck(engine, job, signal)
-      : await engine.worker.run(job, signal, progress, prior, repair, state, onPause(engine, job, round));
+      : await engine.worker.run(job, signal, progress, prior, repair, state, drafts);
     if (!p.reviewOnly) db.usage('worker', result.use);
     current();
     if (state?.record) state.commit(state.record);
@@ -205,6 +222,11 @@ export async function runAssignment(engine, job, signal) {
       build: result.build,
       review: undefined,
     });
+    // The database now refers to the final, independently staged files.
+    if (drafts?.discard) {
+      await drafts.discard().catch(() => {});
+      current();
+    }
     let review,
       fromVerifier = false,
       unavailable = false;

@@ -189,7 +189,11 @@ async function settled(where = frame) {
 }
 async function checkedSteps() {
   await settled();
-  const receipts = frame.locator('.msg.assistant').last().locator('details.receiptList');
+  const receipts = frame
+    .locator('.msg.assistant')
+    .last()
+    .locator('details.receiptList')
+    .filter({ hasText: '查看操作记录' });
   await receipts.waitFor({ timeout: 12000 });
   assert.equal(await receipts.evaluate(node => node.open), false);
   await receipts.locator('summary').click();
@@ -1247,6 +1251,60 @@ async function duplexWindow() {
     await button(bar, '继续').waitFor();
     assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
     assert.deepEqual(await playing('control-realtime', flag('stream-stop')), size);
+    if (flag('window-resume')) {
+      const exited = app.waitForEvent('close', { timeout: 25000 });
+      await app.evaluate(({ app }) => app.quit()).catch(() => {});
+      await exited;
+      app = null;
+      await boot();
+      const buttonNext = button(frame, '从下一步继续');
+      await buttonNext.first().waitFor();
+      assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
+      assert.ok(await frame.locator('#screen').isHidden());
+      await shoot('control-interrupted');
+      if (flag('resume-chat')) await send('请从刚才中断的电脑操作继续，只做原来剩下的步骤。');
+      else await buttonNext.first().click();
+      const offer = frame.locator('.workCard').last();
+      await offer.waitFor({ timeout: 60000 });
+      assert.equal(await frame.locator('.workCard').count(), 1);
+      assert.deepEqual(await win.read(), ['下周计划', '', 0, 1, 0, 1, 0]);
+      assert.match(await offer.innerText(), /已核实 2 步[\s\S]*填写「内容」/);
+      assert.deepEqual(await offer.locator('.riskLine strong').allTextContents(), [
+        '填写「内容」为「旧目标」',
+        '点击「预览」',
+        win.name,
+        '控件名和操作结果',
+      ]);
+      assert.ok(!(await offer.innerText()).includes('@computer-use'));
+      await offer.getByText('查看原始要求').click();
+      assert.match(await offer.innerText(), /下周计划/);
+      await offer.getByText('查看原始要求').click();
+      await shoot('control-offer');
+      await button(offer, '确认执行').click();
+      const resumed = frame.locator('#operation');
+      await resumed.locator('.opCandidate').waitFor({ timeout: 24000 });
+      assert.ok((await resumed.innerText()).includes(win.name));
+      await button(resumed, '允许此窗口').click();
+      const receipt = await checkedSteps();
+      await videoCleared();
+      assert.deepEqual(await win.read(), ['下周计划', '旧目标', 1, 1, 0, 1, 0]);
+      assert.equal(receipt.match(/已填写「标题」/g)?.length, 1);
+      assert.match(receipt, /已填写「标题」[\s\S]*已填写「内容」[\s\S]*点击「预览」/);
+      const archiveLink = button(frame.locator('#thread'), '查看接续任务');
+      assert.equal(await archiveLink.count(), 1);
+      assert.doesNotMatch(await frame.locator('#railBody').innerText(), /后续步骤等待确认/);
+      await archiveLink.click();
+      const successor = frame.locator('#railBody[data-page=detail]');
+      await successor.getByText('已核实 · 4 步', { exact: true }).waitFor();
+      assert.equal(await button(successor, '查看交接前的工作').count(), 1);
+      await button(frame, '返回活动').click();
+      await shoot('control-resumed');
+      console.log(
+        'PASS desktop quit/restart, four receipts, same approved window, only the two remaining operations',
+        flag('resume-chat') ? 'using natural language' : 'using the original card',
+      );
+      return;
+    }
     if (flag('stream-stop')) {
       await reconnectVideo('window');
       await win.paint('BLANK');
@@ -1398,6 +1456,28 @@ async function duplexWeb() {
   assert.match(stopped, /已停止.*0 步/);
   await shoot('window-stop');
   console.log('PASS @computer-use in main chat, Escape before picking a target');
+}
+async function exploreWeb() {
+  await send(
+    '@browser-use 请在 https://docs.python.org/3.13/library/ 这个目录自主查找 Python 的 math 模块和 zipfile 模块。先实际进入 math 模块的文档，然后从原目录找到 zipfile 的独立文档，概括各自用途并分别引用两份文档的英文原文。',
+  );
+  const card = frame.locator('.workCard').first();
+  await card.waitFor({ timeout: 60000 });
+  await shoot('explore-review');
+  assert.equal(await frame.locator('.workCard').count(), 1);
+  assert.match(await card.innerText(), /返回已读的上层页面/);
+  await button(card, '确认执行').click();
+  await card.waitFor({ state: 'hidden', timeout: 120000 });
+  const steps = await checkedSteps();
+  assert.match(steps, /math [\s\S]*返回上层文档[\s\S]*zipfile /i);
+  const message = frame.locator('.msg.assistant').last();
+  const evidence = message.locator('details').filter({ hasText: '逐页原文' });
+  await evidence.locator('summary').click();
+  assert.equal(await evidence.locator('.quotation').count(), 2);
+  assert.match(await evidence.innerText(), /math [\s\S]*zipfile /i);
+  assert.equal(new Set(await evidence.locator('.quotation').allTextContents()).size, 2);
+  await shoot('explore-verified');
+  console.log('PASS autonomous same-site navigation and individually verified evidence in embedded chat');
 }
 async function interactWeb() {
   await send(
@@ -1907,6 +1987,7 @@ try {
       else if (flag('browse')) await readWeb();
       else if (flag('direct-window')) await duplexWindow();
       else if (flag('duplex')) await duplexWeb();
+      else if (flag('explore')) await exploreWeb();
       else if (flag('interact')) await interactWeb();
       else if (flag('open-browser')) {
         await send('帮我打开浏览器');
@@ -1917,7 +1998,8 @@ try {
       } else await quick();
     }
     if (flag('storage')) await storage();
-    assert.equal(await runtimePid(), originalPid);
+    if (flag('window-resume')) assert.notEqual(await runtimePid(), originalPid);
+    else assert.equal(await runtimePid(), originalPid);
     if (flag('recovery')) await recovery();
     if (flag('policy') && live) {
       await frame.getByRole('tab', { name: '自定义' }).click();

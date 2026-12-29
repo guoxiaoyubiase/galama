@@ -1,7 +1,7 @@
 // PET is another presentation of the same composer, inside the ZCode window.
 import { $, element, svg, span, btn, icon, safely } from './dom.js';
 import { bridge, act } from './bridge.js';
-import { ongoing, needed, states } from '../shared/labels.mjs';
+import { ongoing, needed, stateLabel } from '../shared/labels.mjs';
 import { showArt } from './art.js';
 
 export function createMini() {
@@ -55,7 +55,7 @@ export function createMini() {
       id: j.id,
       space: j.space,
       title: j.title,
-      sub: j.note || states[j.state],
+      sub: j.note || stateLabel(j),
     }));
     const unread = data.notices
       .filter(n => !jobs.some(j => j.id === n.job))

@@ -332,7 +332,12 @@ export class Native {
     }
   }
 
-  async session(mode, signal, progress, { title, confirm, readText = false, names = [] } = {}) {
+  async session(
+    mode,
+    signal,
+    progress,
+    { title, confirm, readText = false, names = [], original, written = [] } = {},
+  ) {
     ensure(mode === 'notepad' || mode === 'window', '只支持新建记事本或用户指定的本地窗口。');
     signal.throwIfAborted();
     progress('正在准备 Windows 辅助功能');
@@ -349,7 +354,7 @@ export class Native {
         }),
       );
     }
-    let view;
+    let view, binding;
     async function receive(timeout, message) {
       const line = await pipe.read(timeout, message);
       signal.throwIfAborted();
@@ -389,22 +394,37 @@ export class Native {
         const rejected = title
           ? '未匹配到唯一、可见且允许操作的窗口。请核对完整标题，或还原窗口后重试。'
           : '没有选到可操作的普通窗口。请核对目标窗口。';
-        const [marker, app, caption] = (await pipe.read(15000, rejected)).split('|');
+        const [marker, app, caption, instance] = (await pipe.read(15000, rejected)).split('|');
         signal.throwIfAborted();
         ensure(
           marker === 'CONFIRM' && app && caption && confirm && (!title || decode(caption) === title),
           rejected,
         );
+        ensure(/^\d+:\d+:-?\d+$/.test(instance), rejected);
+        binding = createHash('sha256').update([app, caption, instance].join('|')).digest('hex');
+        ensure(
+          !original || original === binding,
+          '原窗口已关闭、重新打开或更名。请先核对已完成的操作，再说明剩余步骤。',
+        );
         await confirm({ app: decode(app), title: decode(caption), ...(readText ? { readText: true } : {}) });
         signal.throwIfAborted();
-        pipe.write(['ALLOW', ...(readText ? ['TEXT'] : []), ...targets(names)].join('|'));
-        await receive(12000, '窗口已变化，或没有可操作的普通控件。请手动核对。');
+        ensure(!written.length || (original && written.length <= 12), fail);
+        const checks = written.map(({ label, value }) => 'EXPECT:' + encode(label) + ':' + encode(value));
+        pipe.write(['ALLOW', ...(readText ? ['TEXT'] : []), ...targets(names), ...checks].join('|'));
+        await receive(
+          12000,
+          written.length
+            ? '无法核对原窗口已填内容，请检查窗口后再说明剩余步骤。'
+            : '窗口已变化，或没有可操作的普通控件。请手动核对。',
+        );
       } else {
         progress('正在启动新的记事本，检查是否为空白文档');
         await receive(16000, '无法确认这个记事本是本次新建的空白文档，未写入。请手动检查。');
       }
       return {
         frame: pipe.frame,
+        binding,
+        live: mode === 'window',
         async observe(_goal, refresh, requested = names) {
           if (refresh && mode === 'window') {
             signal.throwIfAborted();

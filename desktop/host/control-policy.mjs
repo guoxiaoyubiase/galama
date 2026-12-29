@@ -1,7 +1,7 @@
 // Interpret only the user's approved text. Nothing here relies on page
 // instructions, model claims or an ambient selection on the desktop.
 import { sensitive, unquoted, affirmative } from '../shared/content.mjs';
-import { webInputs, pageActions, requestedTabs } from '../shared/web-policy.mjs';
+import { webInputs, pageActions, requestedTabs, exploreSite } from '../shared/web-policy.mjs';
 import { ensure, text } from '../shared/spec.mjs';
 export function namedWindow(goal) {
   const pattern =
@@ -34,6 +34,24 @@ function controlList(source, match, label, quoted, target) {
     names.push(name);
   }
   return names.filter(Boolean);
+}
+
+// Waiting is literal and local. A visible string in a page, quoted user
+// content or a negated clause cannot insert a step into the sequence.
+function statusChecks(goal) {
+  const mask = unquoted(goal),
+    result = [];
+  const pattern =
+    /(?:等待|等到|等)(?:窗口|界面|屏幕|状态栏|状态)?(?:中|上|里)?(?:出现|显示|变为|变成)\s*[「“"]([^」”"\r\n]{2,80})[」”"]|(?:等待|等到|等)\s*[「“"]([^」”"\r\n]{2,80})[」”"]\s*(?:出现|显示)/gu;
+  for (const m of goal.matchAll(pattern)) {
+    if (!affirmative(mask, m.index)) continue;
+    const label = (m[1] || m[2]).trim();
+    if (label.length >= 2 && !prohibited(label)) result.push({ kind: 'wait', label, index: m.index });
+  }
+  return result;
+}
+export function needsVisibleText(goal) {
+  return requestText(goal) || statusChecks(goal).length > 0;
 }
 
 export function requestText(goal) {
@@ -88,6 +106,7 @@ function readbackPlan({ target, goal }) {
         named.push({ kind, label: name, index: m.index });
   }
   if (target === 'window') {
+    named.push(...statusChecks(source));
     const scroll =
       /(?:列表|面板|树|区域)\s*[「“"]([^」”"\n]{1,80})[」”"]\s*(?:滚动|滚|滑动|翻|定位)?到(?:最)?(顶端|顶部|开头|底部|底端|末尾)/gu;
     for (const m of source.matchAll(scroll)) {
@@ -135,6 +154,13 @@ function readbackPlan({ target, goal }) {
       );
     return { named: ordered, window: { freeFill } };
   }
+  // Do not expose extra links after a literal sequence, or when asked
+  // to stay on this page. An explicit click budget remains independent.
+  const here =
+    /(?:只(?:能|要|需)?(?:读|看|浏览|总结)(?:取)?(?:此页|本页|这一页|当前页)|(?:不(?:许|要|用|得|必|需|能)?|禁止|无需|(?<![分识区个])别)(?:再)?(?:点|打开(?:其他|其它)|离开(?:本页|此页))|(?:do not|don't|never) (?:click|follow|leave)|only (?:read )?this page)/iu.test(
+      countText,
+    );
+  if (here) return { max: ordered.filter(s => s.kind === 'click').length, named: ordered };
   return upper ? { max: clicks, named: ordered } : { clicks, named: ordered };
 }
 const normalize = s => s.replace(/\s+/gu, ' ').trim().toLowerCase();
@@ -150,9 +176,14 @@ function remaining(plan, history) {
   let n = 0;
   const clicks = history.filter(row => ['follow', 'expand', 'section'].includes(row.kind)).length;
   for (const row of history) if (plan.named[n] && isReceipt(row, plan.named[n])) n++;
+  const literalDone =
+    !plan.window &&
+    plan.clicks === undefined &&
+    n === plan.named.length &&
+    plan.named.some(s => s.kind === 'click');
   return {
     clicks: plan.clicks === undefined ? undefined : plan.clicks - clicks,
-    max: plan.max === undefined ? undefined : plan.max - clicks,
+    max: literalDone ? 0 : plan.max === undefined ? undefined : plan.max - clicks,
     named: plan.named.slice(n),
     ...(plan.window ? { window: plan.window } : {}),
   };
@@ -162,19 +193,22 @@ const explicit = new Set(['check', 'uncheck', 'select', 'siteSearch', 'find', 's
 function eligible(choice, checks) {
   const next = checks.named[0];
   if (checks.window) {
+    if (next?.kind === 'wait') return false;
     if (choice.kind === 'fill')
       return checks.window.freeFill || (next?.kind === 'fill' && matchesField(choice, next));
     return !!next && isReceipt(choice, next);
   }
+  if (choice.kind === 'backtrack') return !next && checks.clicks === undefined && checks.max !== 0;
   if (explicit.has(choice.kind) || explicit.has(next?.kind)) return !!next && isReceipt(choice, next);
-  if (checks.clicks === 0 || checks.max === 0) return false;
+  if (checks.clicks <= 0 || checks.max <= 0) return false;
   if (!next) return true;
   if (isReceipt(choice, next)) return true;
   if (checks.named.slice(1).some(step => isReceipt(choice, step))) return false;
-  return checks.clicks !== checks.named.length && choice.kind !== next.kind;
+  return checks.clicks > checks.named.length && choice.kind !== next.kind;
 }
 
 const description = {
+  wait: '等待显示',
   write: '写入新记事本',
   fill: '填写',
   click: '点击',
@@ -188,6 +222,7 @@ const description = {
   siteSearch: '站内搜索',
   find: '页内查找',
   history: '浏览历史',
+  backtrack: '选择',
   scroll: '滚动到',
   page: '切换到',
   item: '选择列表项',
@@ -199,6 +234,7 @@ const description = {
 function content(choice, plan, goal) {
   const { kind } = choice;
   ensure(Object.hasOwn(description, kind), '窗口操作不在许可范围内。');
+  if (kind === 'backtrack') ensure(exploreSite(goal), '本次没有确认自主查找。');
   if (kind === 'find' || kind === 'siteSearch')
     ensure(
       webInputs(goal).some(i => i.kind === kind && i.label === choice.label),

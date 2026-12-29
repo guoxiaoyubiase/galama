@@ -102,7 +102,7 @@ export function controlBar({ refresh, openPanel, focus }) {
       }
       const lease = current;
       const note = lease.paused
-        ? lease.goal.replace(/^@[\w-]+\s*/, '')
+        ? lease.help || lease.goal.replace(/^@[\w-]+\s*/, '')
         : state.jobs.find(j => j.id === lease.id)?.note || lease.goal;
       const key = JSON.stringify([
         lease.token,
@@ -129,9 +129,11 @@ export function controlBar({ refresh, openPanel, focus }) {
           element(
             'small',
             '',
-            candidate.readText
-              ? '窗口中可见的标签和状态文字会交给模型。请先确认没有敏感内容。'
-              : '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。',
+            candidate.statusOnly
+              ? '仅在本机核对指定状态。模型可见控件名称和操作结果。'
+              : candidate.readText
+                ? '窗口中可见的标签和状态文字会交给模型。请先确认没有敏感内容。'
+                : '仅在本机显示这个窗口的实况。请避开敏感内容或自动发送的表单。',
           ),
         );
         box.replaceChildren(
@@ -145,7 +147,13 @@ export function controlBar({ refresh, openPanel, focus }) {
       const title =
         (web ? '网页操作' : '电脑操作') +
         ' · ' +
-        (lease.replacing ? '正在改口' : lease.paused ? '已暂停' : '已核实 ' + lease.count + ' 步');
+        (lease.replacing
+          ? '正在改口'
+          : lease.help
+            ? '等你核对'
+            : lease.paused
+              ? '已暂停'
+              : '已核实 ' + lease.count + ' 步');
       const info = element(
         'button',
         'opInfo',

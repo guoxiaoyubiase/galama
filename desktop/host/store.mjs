@@ -1,3 +1,4 @@
+import { operationStatus } from './operation.mjs';
 // One writer (the shared ZCode Galama host). UI notifications only follow a commit.
 import { digest, sensitive } from '../shared/content.mjs';
 import { DatabaseSync } from 'node:sqlite';
@@ -131,7 +132,26 @@ export class Store {
         }
         db.exec('PRAGMA user_version=4');
         for (const j of this.jobs("state IN ('running','routing','checking','applying','stopping')")) {
-          this.finish(j, 'interrupted', '上一次运行被中断。请核对已有文件，没有自动重发。');
+          const count = j.kind === 'assignment' && j.payload.checkpoint?.files?.length;
+          const message = count
+            ? '上次中断前保留了 ' + count + ' 份草稿。确认继续时会核对原件，没有自动重发。'
+            : '上一次运行被中断。请核对已有文件，没有自动重发。';
+          // Older versions did not record dispatch boundaries. There is
+          // no safe inference about the last action on a lost process.
+          if (j.kind === 'computer' && !j.payload.operation)
+            j.payload.operation = { receipts: [], pending: true };
+          const log = j.kind === 'computer' && j.payload.operation;
+          const interrupted = log
+            ? '上次已核实 ' +
+              log.receipts.length +
+              ' 步。' +
+              (log.pending
+                ? '最后一步未收到回执，可能已生效，请先核对。'
+                : log.next
+                  ? '已保留中断前的进度。'
+                  : '请核对原目标。')
+            : message;
+          this.finish(j, 'interrupted', interrupted);
         }
       });
     } catch (error) {
@@ -436,7 +456,7 @@ export class Store {
   activities(space, line) {
     const row = this.thread(space);
     return this.all(
-      "SELECT j.id,j.title,j.kind,j.state,j.note,j.rev,j.updated,json_extract(j.payload,'$.review.pass') AS reviewed,json_extract(j.payload,'$.question') AS awaiting,json_extract(j.payload,'$.repeat') AS repeat,json_extract(j.payload,'$.at') AS at, " +
+      "SELECT j.id,j.title,j.kind,j.state,j.note,j.rev,j.updated,json_extract(j.payload,'$.operation.next') AS resumeStep,json_array_length(j.payload,'$.checkpoint.files') AS draftCount,json_extract(j.payload,'$.review.pass') AS reviewed,json_extract(j.payload,'$.question') AS awaiting,json_extract(j.payload,'$.repeat') AS repeat,json_extract(j.payload,'$.at') AS at, " +
         "json_extract(j.payload,'$.expression') AS expression,json_extract(j.payload,'$.timezone') AS timezone, " +
         "json_extract(j.payload,'$.maxRuns') AS maxRuns,json_extract(j.payload,'$.runCount') AS runCount FROM jobs j LEFT JOIN messages m ON m.job=j.id " +
         "WHERE j.space=? AND j.kind NOT IN ('turn','forget','manage','legacy','digest','session') AND j.state!='archived' " +
@@ -496,6 +516,13 @@ export class Store {
         const p = payload || { question: awaiting, ...calendar };
         return {
           item: i + 1,
+          resumable:
+            (kind === 'computer' &&
+              ['attention', 'stopped', 'failed', 'interrupted'].includes(state) &&
+              !!(payload ? operationStatus(payload) === 'resume' : p.resumeStep)) ||
+            undefined,
+          draftCount:
+            kind === 'assignment' ? p.checkpoint?.files?.length || p.draftCount || undefined : undefined,
           awaitingAnswer: kind === 'assignment' && state === 'attention' && !!p.question,
           title,
           kind,
@@ -569,6 +596,10 @@ export class Store {
   finish(job, state, body, meta = {}) {
     return this.tx(() => {
       if (job.kind === 'session' || job.payload.native) meta = { ...meta, private: true, noMemory: true };
+      if (job.kind === 'computer' && job.payload.operation) {
+        meta = { ...meta, receipts: meta.receipts ?? job.payload.operation.receipts };
+        if (state === 'done') job = { ...job, payload: { ...job.payload, operation: undefined } };
+      }
       const done = this.change(job, state, body);
       if (
         state === 'done' &&

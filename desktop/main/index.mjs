@@ -488,10 +488,17 @@ app.on('second-instance', (_e, argv) => {
   if (host()) openMain();
   else autoOpen = true;
 });
-app.once('will-quit', () => {
+app.once('will-quit', event => {
   quitting = true;
   clearTimeout(recover);
   lastNotification?.close();
   surfaces.clear();
-  client?.close().catch(() => {});
+  if (!client) return;
+  // Keep the utility process alive long enough to stop its worker, verify
+  // changes in the disposable copy and commit a draft. close() is bounded.
+  event.preventDefault();
+  client
+    .close()
+    .catch(() => {})
+    .finally(() => app.quit());
 });

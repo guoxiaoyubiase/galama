@@ -78,7 +78,13 @@ async function jobAction(j, name, confirmed = false) {
   });
   if (name === 'retry') {
     closePanel();
-    toast('已重新安排，请查看对话。');
+    toast(
+      j.canReconnect
+        ? '正在核对原回合，没有重发任务。'
+        : j.operation === 'resume'
+          ? '请在对话里核对剩余步骤。'
+          : '已重新安排，请查看对话。',
+    );
   }
   if (name === 'snooze') toast('15 分钟后再提醒你。');
   await refresh();

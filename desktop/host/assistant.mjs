@@ -2,6 +2,7 @@ import { resetTools, selectTools, toolChoice } from './tools.mjs';
 import { periodText } from './schedule.mjs';
 import { newProfile } from './onboarding.mjs';
 import { progress } from './state.mjs';
+import { operationStatus, resumeInfo } from './operation.mjs';
 import { webInputs } from '../shared/web-policy.mjs';
 import { runtime } from './runtime.mjs';
 import { checkpoints } from './checkpoints.mjs';
@@ -19,8 +20,12 @@ import {
 } from './worklines.mjs';
 import {
   canHandoff,
+  handoffScope,
+  sameHandoff,
   pauseWork,
   repeatAssignment,
+  settleHandoff,
+  offerOperation,
   wakeReady,
   redirect,
   blockedState,
@@ -28,7 +33,14 @@ import {
 } from './coordinator.mjs';
 import { modelSettings, profileId } from './models.mjs';
 // Only the local desktop can authorize an operation on an existing ZCode task.
-import { desktopAction, confirmSession, pollSessions, endBrowser } from './sessions.mjs';
+import {
+  desktopAction,
+  confirmSession,
+  pollSessions,
+  endBrowser,
+  canReconnect,
+  reconnect,
+} from './sessions.mjs';
 import { poses, scheduled } from '../shared/labels.mjs';
 import { basename } from 'node:path';
 import { ensure, safeError, text, InputError } from '../shared/spec.mjs';
@@ -61,8 +73,11 @@ const view = job => ({
         : 'running'
       : job.state,
   session: job.kind === 'session' ? job.payload.link : undefined,
+  successor: job.payload.successor,
   canFile: canFileDelivery(job),
   recoverDraft: job.kind === 'turn' && !!job.payload.attachment && !job.payload.provider,
+  canReconnect: canReconnect(job),
+  handoffScope: handoffScope(job),
   tracking: job.kind === 'session' && job.state === 'scheduled',
   canInterrupt: !!(
     job.kind === 'session' &&
@@ -87,6 +102,12 @@ const view = job => ({
   obstacle: job.payload.obstacle,
   question: job.kind === 'assignment' && job.state === 'attention' ? job.payload.question : undefined,
   verify: job.payload.verify,
+  operation:
+    job.kind === 'computer' && ['stopped', 'interrupted', 'failed', 'attention'].includes(job.state)
+      ? operationStatus(job.payload)
+      : undefined,
+  resumeInfo: job.state === 'waiting' && job.kind === 'computer' ? resumeInfo(job.payload) : undefined,
+  draftCount: job.kind === 'assignment' ? job.payload.checkpoint?.files?.length : undefined,
   canRecheck:
     job.kind === 'assignment' &&
     !!job.payload.reviewInput &&
@@ -163,6 +184,7 @@ export class Assistant {
     this.worker = worker;
     this.device = device;
     this.now = now;
+    this.startedAt = now();
     this.update = update;
     this.notify = notify;
     this.inflight = new Map();
@@ -286,7 +308,6 @@ export class Assistant {
       buildTrigger: p.buildTrigger,
       depends: p.depends?.map(id => view(db.job(id))),
       predecessor: p.predecessor || p.continueSession || p.following || p.previous,
-      successor: p.successor,
       project: remoteProject(p.root) ? '远程项目 · ' + basename(p.root) : p.root,
       reads: p.reads?.map(s => s.file),
       unverifiedReport: p.unverifiedReport,
@@ -294,7 +315,8 @@ export class Assistant {
       history: db.all('SELECT state,label,ts FROM events WHERE job=? ORDER BY n', id),
       receipts:
         job.kind === 'computer'
-          ? JSON.parse(db.get('SELECT extra FROM messages WHERE job=?', id)?.extra || '{}').receipts
+          ? (p.operation?.receipts ??
+            JSON.parse(db.get('SELECT extra FROM messages WHERE job=?', id)?.extra || '{}').receipts)
           : undefined,
       files: db.all('SELECT * FROM files WHERE job=?', id).map(viewFile),
       checks: [...(p.initialChecks || []).map(c => ({ ...c, initial: true })), ...(p.checks || [])],
@@ -649,9 +671,13 @@ export class Assistant {
         break;
       case 'handoff': {
         const job = db.job(a.id);
-        ensure(canHandoff(job) && job.rev === a.rev && job.space === space.id, '任务已变化，请重新核对。');
+        ensure(
+          canHandoff(job) && job.space === space.id && sameHandoff(job, a.rev, a.scope),
+          '任务已变化，请重新核对。',
+        );
         const reply = text(a.answer || '', 1600, '补充要求', !job.payload.question);
-        value = repeatAssignment(this, job, reply, { fresh: !job.payload.question || a.fresh === true }).id;
+        const ready = await settleHandoff(this, job, reply);
+        value = repeatAssignment(this, ready, reply, { fresh: !job.payload.question || a.fresh === true }).id;
         break;
       }
       case 'stop':
@@ -666,6 +692,7 @@ export class Assistant {
         ensure(job.rev === a.rev, '这一项已有变化，请刷新后再操作。');
         if (job.kind === 'session') {
           if (a.action === 'approve') confirmSession(this, job, a);
+          else if (a.action === 'retry') await reconnect(this, job);
           else if (a.action === 'stop' && ['waiting', 'scheduled'].includes(job.state)) this.stop(job);
           else if (a.action === 'dismiss' && ['interrupted', 'attention'].includes(job.state))
             db.change(job, 'archived', '已查看。');
@@ -705,7 +732,20 @@ export class Assistant {
               job.kind !== 'legacy',
             '这项工作无法重试。',
           );
-          if (job.kind === 'turn') {
+          if (job.kind === 'computer' && operationStatus(job.payload)) {
+            value = db.tx(() => {
+              const again = offerOperation(this, job);
+              setLine(
+                db,
+                again,
+                db.say(job.space, 'assistant', again.note, again.id, {
+                  reference: { job: job.id, title: job.title },
+                  noMemory: true,
+                }),
+              );
+              return again.id;
+            });
+          } else if (job.kind === 'turn') {
             const m = db.get('SELECT body FROM messages WHERE n=?', job.payload.n);
             ensure(m && !job.payload.attachment, '请重新添加附件后发送。');
             value = submit(
@@ -755,7 +795,7 @@ export class Assistant {
           if (['reminder', 'schedule', 'routine'].includes(job.kind))
             ensure(job.payload.at > this.now(), '预定时间已过，请重新指定。');
           if (['manage', 'forget'].includes(job.kind)) {
-            confirmChange(this, job);
+            await confirmChange(this, job);
             break;
           }
           db.change(job, 'queued', '已经确认，准备执行', { ...job.payload, approved: true });
@@ -827,6 +867,8 @@ export class Assistant {
     if (job.kind === 'session') {
       ensure(job.state === 'scheduled' || job.state === 'waiting', '请先等待 ZCode 的接收回执。');
       endBrowser(this, job);
+      if (job.state === 'scheduled' && job.payload.command)
+        job = { ...job, payload: { ...job.payload, detached: true } };
       reason =
         job.state === 'scheduled' ? '已结束这条跟进，原生任务未停止。' : '已取消，没有向 ZCode 发送指令。';
     }
@@ -854,23 +896,23 @@ export class Assistant {
     controller.job = job;
     const run = job.kind === 'turn' ? route : execute;
     const start = () => run(this, job, controller.signal);
-    this.run(
-      (this.luna.forJob ? this.luna.forJob(start) : start())
-        .catch(e => {
-          if (this.closed || controller.signal.aborted) return;
-          const j = this.db.job(job.id);
-          if (!active.has(j.state)) return;
-          const msg = safeError(e);
-          this.db.finish(j, 'failed', msg);
-          this.alert(j);
-        })
-        .finally(() => {
-          this.uploads.delete(job.id);
-          this.inflight.delete(job.id);
-          this.signal();
-          this.kick();
-        }),
-    );
+    controller.settled = (this.luna.forJob ? this.luna.forJob(start) : start())
+      .catch(e => {
+        if (this.closed || controller.signal.aborted) return;
+        const j = this.db.job(job.id);
+        if (!active.has(j.state)) return;
+        const count = j.kind === 'assignment' && j.payload.checkpoint?.files?.length;
+        const msg = safeError(e) + (count ? ' 已保留 ' + count + ' 份草稿，确认后可继续。' : '');
+        this.db.finish(j, 'failed', msg);
+        this.alert(j);
+      })
+      .finally(() => {
+        this.uploads.delete(job.id);
+        this.inflight.delete(job.id);
+        this.signal();
+        this.kick();
+      });
+    this.run(controller.settled);
   }
   async tick() {
     if (this.closed || this.maintenance) return;
@@ -892,7 +934,18 @@ export class Assistant {
       for (const j of accepted) {
         const front = j.kind === 'turn';
         if (db.job(j.id).rev !== j.rev || (!front && db.settings().pause)) continue;
-        const job = db.change(j, front ? 'routing' : 'running', front ? '正在理解你的消息' : '已经开始处理');
+        // An empty journal distinguishes a new task with no dispatched
+        // actions from an interrupted pre-journal version.
+        const payload =
+          j.kind === 'computer' && !j.payload.operation
+            ? { ...j.payload, operation: { receipts: [] } }
+            : j.payload;
+        const job = db.change(
+          j,
+          front ? 'routing' : 'running',
+          front ? '正在理解你的消息' : '已经开始处理',
+          payload,
+        );
         this.launch(job);
       }
       if (accepted.length) this.signal();

@@ -1,10 +1,20 @@
-# Galama 0.6.0 验收与复测
+# Galama 0.6.1 验收与复测
 
 开发机为 Windows NT 10.0.26300 x64。整包使用 Electron 44.2.0、Chromium 152.0.7977.76 和 Node 24.20.0。目标系统是 Windows 7 SP1 x64，尚未在该系统上运行验收。兼容性检查的范围见下文。
 
 测试分别覆盖源模块、打包后的 ZCode Desktop、真实的 `gpt-6-luna` 请求和随包的 ZCode CLI。桌面端使用独立的临时用户目录。交付、写回、接手和失败修复只使用测试项目。截图来自合成任务。时钟推进、远端文件服务和故障注入在下表单独标明。
 
-## 0.6.0 验收记录
+## 0.6.1 验收记录
+
+- 242 项 Node 测试通过，无跳过。另有 9 项桌面自检和 18 个二进制文件的目标导入检查。已核对 ASAR 资源摘要和整包 ZIP 的 CRC。还验证了 4 项文档检查、.NET 3.5 和 4 的 Office 回读及 0.3.0 数据库升级与重启。覆盖首步前空记录、缺失回执、旧版中断、目标窗口被换、过期审批、重复交接和重置后到达的编辑事件。
+- 实际 ZCode CLI 和 gpt-6-luna 先在隔离的项目副本里写入第一份文件。分别在写入期间暂停、关闭宿主、通过任务操作交接、在会话中交接、重启后用文字要求从草稿继续。每次都核对未发布草稿、两个输出文件和独立复核结果，并确认原项目没有出现输出文件。会话交接还验证了用户补充的末行和单次审批。
+- 单独用正在执行时的 SQLite 一致快照模拟进程失联，不走关闭时的保存逻辑。恢复后先显示中断，草稿可读，未自动重新执行。故障注入和正常退出分别测试，没有做物理断电实验。
+- 打包版连接独立的 WinForms 测试窗。完成切换标签和填写标题后完全退出再重开。分别测试点击「从下一步继续」和输入「请从刚才中断的电脑操作继续，只做原来剩下的步骤」。两种方式都只得到一张任务确认卡，核对剩余两步的名称、内容和目标窗口。再次选择原窗口后只填写内容并点击一次预览。旧记录可以打开接续任务，接续任务也可返回原记录。由测试窗独立核对结果，共四条回执。普通项目会话和消息数均为零。另测等待迟到的状态行和下一页按钮，八步操作中途暂停并修改目标。
+- 两轮原生选择题从不同入口发起，每轮都结束并恢复跟进，再从主对话回答。核对同一原生会话、两条输入、两次正确回报和未发送草稿。没有在恢复跟进时重新提交问题。另在临时项目的原生浏览器任务中从小狐娘拒绝授权，确认测试网页没有收到访问，未发草稿仍在。紧急停止另测了隔离浏览器在执行站内搜索前收到 Escape 后不再搜索。
+- 隔离浏览器访问公开 Python 文档。在小狐娘主对话用一个请求从目录进入 math、返回目录、进入 zipfile。只生成一张确认卡，两页引文均可展开并逐页命中，ZCode 项目会话和消息计数均为零。其余四组验证在已回读的地址续做、对照两个标签、前进后退与定位、站内搜索和查找。实测时修正了把“分别引用”的“别”识别成禁止返回的问题。
+- 另用最终整包验证网页操作暂停、文字改口、实际站内搜索，以及两个测试项目汇总生成 Excel、重开快捷方式保留输入、PET 与主页面共用会话、后台异常退出后恢复连接。仅核对此类后台任务，ZCode 项目会话和消息数量没有增加。
+
+## 0.6.0 历史记录
 
 - 完整单元测试 223 项、文档检查 4 项、桌面启动自检 9 项、18 个二进制的目标导入检查和 ZIP 完整性校验均通过。实际运行 .NET Framework 3.5 和 4.x 测试，覆盖 Word、Excel、演示文稿提取和 WinForms 控件。PDF 另测空件、无效输入、页序和页数限制。旧版数据库升级先备份，再验证重启。构建中遇到一次 Windows 资源写入错误 110，现使用临时副本并限次重试。
 - 真实 `gpt-6-luna` 和 ZCode CLI 跑通 11 个独立场景，涵盖记忆、遗忘、否定意图、Excel 交付、后台并行响应、文件跟进、在副本修改 README 相关材料、复核及返工。该组使用 11 次管家请求，其他专项和 CLI 用量单独计。
@@ -87,7 +97,7 @@ node test/interaction.mjs
 node test/computer-use/native.mjs
 node test/computer-use/selection.mjs
 node test/computer-use/window.mjs
-$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.6.0-x64').Path
+$env:GALAMA_TEST_RUNTIME = (Resolve-Path 'dist\ZCode-4.0.0-win7.1-Galama-0.6.1-x64').Path
 node test/provider.mjs
 node test/zcode.accept.mjs --catalog --onboarding --register --feedback --portrait --wide --shortcut
 node test/zcode.accept.mjs --catalog --extensions --toggle --wide --shortcut
@@ -115,21 +125,25 @@ node test/upkeep.live.mjs --live
 node test/conversation.live.mjs --live --text-assets
 node test/reference.live.mjs --live
 node test/coordinator.live.mjs --live --case=all
-foreach ($scenario in 'pause','attachment','verdict','remote','handoff','cross','reports','reread') {
+foreach ($scenario in 'pause','takeover','takeover-chat','shutdown','resume-chat','attachment','verdict','remote','handoff','cross','reports','reread') {
     node test/coordinator.live.mjs --live "--case=$scenario"
     if ($LASTEXITCODE) { throw "Failed $scenario" }
 }
 node test/computer-use/window.mjs --live
 node test/computer-use/window.mjs --live --steer
+node test/computer-use/resume.mjs --live
+node test/zcode.accept.mjs --live --direct-window --window-resume --policy --wide --shortcut
+node test/zcode.accept.mjs --live --direct-window --window-resume --resume-chat --policy --wide --shortcut
 node test/zcode.accept.mjs --live --direct-window --policy
 node test/zcode.accept.mjs --live --duplex --policy
 node test/zcode.accept.mjs --live --direct-window --stream-stop --policy
 node test/zcode.accept.mjs --live --duplex --stream-stop --policy
 node test/zcode.accept.mjs --live --interact --policy --wide --shortcut
+node test/zcode.accept.mjs --live --explore --policy --wide --shortcut
 node test/zcode.accept.mjs --live --chief --policy --catalog --wide --shortcut --reopen --pet --recovery
 node test/zcode.accept.mjs --live --skills --catalog --wide --shortcut
 node test/zcode.accept.mjs --live --catalog --sessions --session-flow --connect-model --onboarding --feedback --wide --shortcut
-node test/zcode.accept.mjs --live --catalog --sessions --native-question --question-follow --wide --shortcut
+node test/zcode.accept.mjs --live --catalog --sessions --native-question --question-follow --reconnect --wide --shortcut
 node test/zcode.accept.mjs --live --catalog --extensions --mcp --wide --shortcut
 node test/zcode.accept.mjs --live --office --pdf --wide --shortcut
 node test/zcode.accept.mjs --live --multi --wide --shortcut
@@ -142,7 +156,7 @@ node test/zcode.accept.mjs --live --work --shortcut --wide
 
 `--embedded` 需要在临时 ZCode 窗口逐次核对工具请求，确认目标是脚本输出的本机地址，且只操作全新的内置浏览器标签。请不要切换成自动批准。脚本比较三个入口的内容，在小狐娘内展开一次原生授权选项并收起，检查草稿仍在，随后等你逐次决定。打开网页后核对视频、可信点击次数、随机页码和任务结果。加上 `--decline` 可以只验证拒绝第一次请求并检查网页未打开。`--mcp` 会在临时配置允许一次专用测试工具。图片测试 `--image` 和 `conversation.live.mjs --live --assets` 需要明确同意将对应测试图片交给模型，未列入常规在线命令。
 
-运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，加 `--search` 检查站内搜索、控件回读和页面定位。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
+运行 `electron.exe test/computer-use/browser.mjs --live` 复测公开网页，分别加 `--search`、`--resume`、`--tabs`、`--history`、`--explore` 检查站内搜索、从原地址继续、多标签对照、历史导航、跨文档逐页核对。省略 `--live` 时仍访问公开文档，使用脚本选择选项。`zcode.accept.mjs --live --open-browser` 会另外打开一个真实的空白浏览器窗口。
 
 ## 验证边界
 

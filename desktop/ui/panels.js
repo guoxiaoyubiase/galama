@@ -2,7 +2,7 @@ import { showArt } from './art.js';
 import { jobIconOf, verifyInfo } from './work.js';
 import {
   poses as poseNames,
-  states,
+  stateLabel,
   ongoing,
   needed,
   scheduled,
@@ -63,7 +63,7 @@ function activity(ui, { add }) {
                 .join(' · ')
             : '';
       const pending = needed(j) || j.state === 'failed';
-      const info = scheduled(j) && j.at ? dateStamp(j.at) : j.note || states[j.state];
+      const info = scheduled(j) && j.at ? dateStamp(j.at) : j.note || stateLabel(j);
       const text = [
         place,
         pending
@@ -95,7 +95,7 @@ function activity(ui, { add }) {
       line.classList.add('jobLine');
       line.setAttribute(
         'aria-label',
-        [j.title, j.livePaused ? '已暂停' : states[j.state] || '查看详情', text].join('，'),
+        [j.title, j.livePaused ? '已暂停' : stateLabel(j) || '查看详情', text].join('，'),
       );
       add(line);
     }
@@ -146,11 +146,11 @@ async function detail(ui, { add, a, go }) {
   if (j.space !== sid()) add(btn('回到这段对话', 'chat', () => go(j.space)));
   if (!['turn', 'legacy', 'digest', 'forget', 'session'].includes(j.kind))
     add(btn('引用这项工作', 'reply', () => quote({ job: j.id }, j.space), 'pill citeWork'));
-  const approval = j.state === 'waiting' && j.kind === 'session';
+  const approval = j.state === 'waiting' && (j.kind === 'session' || j.resumeInfo);
   if (approval) add(verifyInfo(j, true));
   else if (j.state === 'waiting' && j.note) add(para(j.note, 'alert'));
   if (j.note && !j.tracking && !ongoing(j) && j.state !== 'waiting') add(para(j.note, 'ink'));
-  if (j.receipts?.length)
+  if (j.receipts?.length && !j.observation)
     add(
       section('已核实 · ' + j.receipts.length + ' 步'),
       ...j.receipts.map((s, i) => para(i + 1 + '　' + s, 'ink')),
@@ -233,11 +233,10 @@ async function detail(ui, { add, a, go }) {
   }
   if (j.model) add(para('执行模型　' + j.model + (j.effort ? ' · 推理强度 ' + effortLabels[j.effort] : '')));
   if (j.predecessor) add(btn('查看交接前的工作', 'back', ui.showPanel('detail', { id: j.predecessor })));
-  if (j.successor) add(btn('查看接手任务', 'right', ui.showPanel('detail', { id: j.successor })));
   if (j.depends?.length) {
     add(section('前序工作'));
     for (const item of j.depends)
-      add(row(jobIconOf(item), item.title, states[item.state], ui.showPanel('detail', { id: item.id })));
+      add(row(jobIconOf(item), item.title, stateLabel(item), ui.showPanel('detail', { id: item.id })));
   }
   if (j.attempts?.length) {
     add(section('执行与复核'));

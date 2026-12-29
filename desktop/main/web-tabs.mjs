@@ -34,7 +34,7 @@ export async function tabs(context, request, signal, progress, open = interactiv
       };
     });
     // Carry enough evidence to compare tabs. The other pages are already
-    // filtered locally. The final quote is always checked against the active one.
+    // filtered locally. The Host checks each quote against its own text.
     const previous = Array.from(windows, ([i, tab]) =>
       i === active
         ? null

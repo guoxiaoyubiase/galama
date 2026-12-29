@@ -238,6 +238,14 @@ internal sealed class WindowTarget
     private readonly List<ControlTarget> options = new List<ControlTarget>();
     private readonly Dictionary<string,bool> used = new Dictionary<string,bool>();
     private readonly Dictionary<ControlTarget,string> written = new Dictionary<ControlTarget,string>();
+    private readonly Dictionary<string,string> expected = new Dictionary<string,string>();
+    internal void ExpectField(string label,string literal)
+    {
+        Require(expected.Count<12 && !ready && !expected.ContainsKey(label) &&
+            label.Length>0 && label.Length<=80 && literal.Length>0 && literal.Length<=240 &&
+            !Regex.IsMatch(label+" "+literal,ControlTarget.Sensitive+@"|[\x00-\x1f]",Options));
+        expected.Add(label,literal);
+    }
     private readonly Dictionary<string,bool> named=new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
     private readonly StringBuilder visibleText=new StringBuilder();
     internal bool ReadText;
@@ -306,7 +314,7 @@ internal sealed class WindowTarget
     public string Description()
     {
         Verify();
-        return "CONFIRM|" + Desktop.Encode(app) + "|" + Desktop.Encode(title);
+        return "CONFIRM|" + Desktop.Encode(app) + "|" + Desktop.Encode(title) + "|" + pid + ":" + birth + ":" + handle;
     }
 
     public IntPtr PreviewHandle()
@@ -396,6 +404,16 @@ internal sealed class WindowTarget
             ControlTarget candidate;
             try { candidate = new ControlTarget(el,grant); }
             catch (InvalidOperationException) { continue; }
+            // Rebind previously verified fields only in the confirmed
+            // window. Compare locally without returning their contents.
+            if (candidate.Kind=="fill" && expected.ContainsKey(candidate.Label))
+            {
+                Require(candidate.Host==handle && !used.ContainsKey(candidate.Label));
+                string wanted=expected[candidate.Label];
+                candidate.VerifyWritten(wanted);
+                written.Add(candidate,wanted);
+                used.Add(candidate.Label,true);
+            }
             if (!candidate.Empty || candidate.Host != handle) continue;
             state.Append(candidate.Kind).Append(candidate.Label).Append(';');
             if (!used.ContainsKey(candidate.Label)) options.Add(candidate);
@@ -412,6 +430,11 @@ internal sealed class WindowTarget
         state.Length = 0;
         visibleText.Length = 0;
         Inspect(root,0);
+        if(expected.Count>0)
+        {
+            Require(written.Count==expected.Count);
+            expected.Clear();
+        }
         fingerprint = state.ToString();
         // Do not offer indistinguishable fields or duplicate buttons.
         Dictionary<string,int> counts = new Dictionary<string,int>();
@@ -449,9 +472,11 @@ internal sealed class WindowTarget
             written.Add(item, body);
             return Observe();
         }
-        for (int i=0; i<8; i++)
+        // Asynchronous previews can finish after the first second. Re-read
+        // only, never invoke the control a second time.
+        for (int i=0; i<16; i++)
         {
-            Thread.Sleep(125);
+            Thread.Sleep(i<8 ? 125 : 375);
             string after = Observe();
             if (before != fingerprint) return after;
         }
@@ -842,6 +867,11 @@ internal static class Desktop
             if(initial && grant[i]=="TEXT")window.ReadText=true;
             else {
                 string[] name=grant[i].Split(':');
+                if(initial && name.Length==3 && name[0]=="EXPECT")
+                {
+                    window.ExpectField(Decode(name[1]),Decode(name[2]));
+                    continue;
+                }
                 if(name.Length!=2)throw new InvalidDataException();
                 window.AllowTarget(name[0],Decode(name[1]));
             }
@@ -853,7 +883,7 @@ internal static class Desktop
         Output(window.Description());
         SetTargets(window,Console.ReadLine()??"",true);
         string status = window.Observe();
-        if (status == "READY") throw new InvalidOperationException();
+        // A confirmed window can still be loading its first controls.
         WindowPreview preview = new WindowPreview(window.PreviewHandle, window.PointerBounds);
         Output(status);
         for (int step=0, scans=0;;)

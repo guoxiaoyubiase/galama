@@ -12,6 +12,7 @@ import {
   pageActions,
   searchAddress,
   publicPage,
+  exploreSite,
 } from '../shared/web-policy.mjs';
 import { ensure, InputError } from '../shared/spec.mjs';
 import { sensitive } from '../shared/content.mjs';
@@ -28,6 +29,11 @@ function choices(page, current, visited, used, goal, trail, cursor) {
     if (!target || (kind === 'scroll' && !page.viewport)) continue;
     const id = [current, kind, label, action.index, cursor].join('|');
     links.set(id, { kind, label, id, key: kind === 'history' ? -4 : -3, href: target, score: 3000 });
+  }
+  if (cursor > 0 && visited.size < 5 && exploreSite(goal)) {
+    const href = interactiveUrl(trail[cursor - 1], origin);
+    const id = [current, 'backtrack', href].join('|');
+    links.set(id, { kind: 'backtrack', label: '返回上层文档', id, key: -5, href, score: 2900 });
   }
   const find = inputs.find(
     item => item.kind === 'find' && !used.has([current, 'find', item.label].join('|')),
@@ -83,6 +89,9 @@ export async function interactive(context, request, signal, progress) {
     view,
     cursor = -1;
   const trail = [];
+  // Only the filtered material of a document we deliberately leave via
+  // backtrack is needed to compare branches. Keep it in this task only.
+  const previous = new Map();
   async function inspectPage(index = -1, term = '', beforeNavigation = false) {
     signal.throwIfAborted();
     ensure(Number.isSafeInteger(index) && index >= -3 && index < 550, '网页选项已过期。');
@@ -125,6 +134,7 @@ export async function interactive(context, request, signal, progress) {
       url: current,
       body,
       viewport: page.viewport,
+      ...(previous.size ? { previous: Array.from(previous.values()).filter(p => p.url !== current) } : {}),
       choices: choices(page, current, visited, used, goal, trail, cursor),
     };
     return view;
@@ -145,11 +155,12 @@ export async function interactive(context, request, signal, progress) {
       frame: host.frame,
       observe: (nextGoal, refresh) => {
         if (!refresh) return view;
+        if (goal !== nextGoal) previous.clear();
         goal = nextGoal;
         return observe();
       },
       async perform(choice) {
-        const navigation = choice.kind === 'history' || choice.kind === 'scroll';
+        const navigation = ['history', 'scroll', 'backtrack'].includes(choice.kind);
         ensure(view.choices.includes(choice) && (navigation || !used.has(choice.id)), '网页选项已过期。');
         const currentPage = await inspectPage();
         const fresh = choices(currentPage, current, visited, used, goal, trail, cursor).find(
@@ -158,12 +169,26 @@ export async function interactive(context, request, signal, progress) {
         ensure(fresh?.id === choice.id && fresh?.href === choice.href, '网页选项已改变，已停止。');
         if (!navigation) used.add(choice.id);
         signal.throwIfAborted();
-        if (choice.kind === 'history') {
+        if (choice.kind === 'history' || choice.kind === 'backtrack') {
+          if (choice.kind === 'backtrack' && !previous.has(view.url)) {
+            previous.set(view.url, {
+              label: '文档 ' + (previous.size + 1),
+              title: view.title,
+              url: view.url,
+              text: view.body.slice(0, 2400),
+            });
+          }
           current = await host.navigate(choice.href);
           ensure(current === choice.href, '历史页面的地址已发生变化，已停止。');
-          cursor += choice.label === '后退' ? -1 : 1;
+          cursor += choice.label === '前进' ? 1 : -1;
           await observe();
-          return '已' + choice.label + '并回读「' + view.title + '」。';
+          return (
+            '已' +
+            (choice.kind === 'backtrack' ? '返回上层文档' : choice.label) +
+            '并回读「' +
+            view.title +
+            '」。'
+          );
         }
         if (choice.kind === 'scroll') {
           const before = currentPage.viewport.top;

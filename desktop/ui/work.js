@@ -18,7 +18,7 @@ const jobIcon = {
   schedule: 'time',
   turn: 'chat',
 };
-import { states, ongoing, scheduled } from '../shared/labels.mjs';
+import { stateLabel, ongoing, scheduled } from '../shared/labels.mjs';
 function verifyInfo(j, first) {
   const wrap = element('div', 'summary approval');
   const fact = (label, value) =>
@@ -26,7 +26,24 @@ function verifyInfo(j, first) {
   const details = (label, text) =>
     element('details', '', element('summary', '', label), element('div', '', text));
   const a = j.approval;
-  if (a && a.original === j.note) {
+  if (j.resumeInfo) {
+    const r = j.resumeInfo;
+    wrap.append(
+      element('div', 'commonScope', '已核实 ' + r.count + ' 步，剩余 ' + r.steps.length + ' 步'),
+      ...r.steps.map((step, i) => fact(i ? '第 ' + (r.count + i + 1) + ' 步' : '下一步', step)),
+      fact(j.web ? '重新打开' : '再次确认', r.target),
+      fact('模型可见', r.visible),
+      element(
+        'div',
+        'reviewCost',
+        (j.web ? '仅限同站公开页面' : '仅限原窗口') +
+          '，操作总计不超过 ' +
+          (r.budget + r.count) +
+          ' 步。画面仅在本机显示。',
+      ),
+      details('查看原始要求', j.web?.goal || j.target),
+    );
+  } else if (a && a.original === j.note) {
     if (first)
       wrap.append(element('div', 'commonScope', '只读项目副本 · 筛选后的文本交给模型，每项单独确认。'));
     const title = element('strong', '', '项目「' + a.project + '」');
@@ -189,6 +206,8 @@ function createCards({ openPanel, jobAction, quote, sid, nearBottom, end, refres
   function controls(j, compact = false) {
     const opts = [];
     const button = (name, label, icon, cls = 'pill') => btn(label, icon, () => jobAction(j, name), cls);
+    if (j.successor)
+      return actions(btn('查看接续任务', 'right', () => openPanel('detail', { id: j.successor }), 'pill'));
     if (j.kind === 'session' && j.state !== 'waiting') {
       if (j.session && j.tracking && j.nativePrompt) {
         if (j.space !== sid())
@@ -205,12 +224,17 @@ function createCards({ openPanel, jobAction, quote, sid, nearBottom, end, refres
           ),
         );
       const active = j.tracking && compact;
+      if (j.canReconnect) opts.push(button('retry', '重新跟进', 'rotate', 'primary'));
       if (j.session && !(j.tracking && j.state === 'attention')) {
         opts.push(
           btn(active ? '原任务' : '原生任务', active ? null : 'code', () => openPanel('sessions', j.session)),
         );
         if (j.state !== 'archived' && quote)
-          opts.push(btn(active ? '补充' : '继续这项任务', 'reply', () => quote({ job: j.id })));
+          opts.push(
+            btn(active ? '补充' : j.canReconnect ? '补充要求' : '继续这项任务', 'reply', () =>
+              quote({ job: j.id }),
+            ),
+          );
       }
       if (j.canInterrupt) {
         const stop = button('stopTracked', '停止本轮', 'stop');
@@ -239,13 +263,23 @@ function createCards({ openPanel, jobAction, quote, sid, nearBottom, end, refres
       opts.push(j.state === 'paused' ? button('continue', '继续', 'play') : button('pause', '暂停', 'pause'));
       if (!compact)
         opts.push(button('stop', j.kind === 'assignment' ? '停止任务' : '结束跟进', null, 'danger'));
+    } else if (j.operation) {
+      if (j.operation === 'resume') opts.push(button('retry', '从下一步继续', 'play', 'primary'));
+      else if (quote) opts.push(btn('说明剩余步骤', 'reply', () => quote({ job: j.id }, j.space)));
     } else if (['failed', 'interrupted', 'stopped'].includes(j.state) && j.kind !== 'legacy') {
       opts.push(
-        j.recoverDraft ? button('recoverTurn', '恢复到输入框', 'rotate') : button('retry', '重试', 'rotate'),
+        j.recoverDraft
+          ? button('recoverTurn', '恢复到输入框', 'rotate')
+          : button('retry', j.draftCount ? '从草稿继续' : '重试', 'rotate'),
       );
     }
     if (j.canRecheck) opts.unshift(button('recheck', '单独复核', 'check', 'primary'));
-    if (!j.question && j.state === 'attention' && ['assignment', 'computer', 'browse'].includes(j.kind))
+    if (
+      !j.operation &&
+      !j.question &&
+      j.state === 'attention' &&
+      ['assignment', 'computer', 'browse'].includes(j.kind)
+    )
       opts.push(button('retry', '重新派发', 'rotate'));
     if (j.state === 'attention' && j.kind === 'compose') opts.push(button('retry', '重新汇总', 'rotate'));
     if (j.kind === 'reminder' && ['scheduled', 'done'].includes(j.state))
@@ -272,7 +306,7 @@ function createCards({ openPanel, jobAction, quote, sid, nearBottom, end, refres
           : j.obstacle
             ? j.note
             : '';
-    return [states[j.state], extra].filter(Boolean).join(' · ');
+    return [stateLabel(j), extra].filter(Boolean).join(' · ');
   }
   function jobCard(j, first = true) {
     const n = element(

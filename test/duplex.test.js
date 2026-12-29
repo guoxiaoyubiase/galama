@@ -13,7 +13,7 @@ const done = { action: 'done', option: 0, value: '' };
 const reply = p => ({ output: JSON.stringify(p) });
 const changes = '在正文输入「周报」。';
 
-async function rig(t, { target = 'window', effect, frame } = {}) {
+async function rig(t, { target = 'window', effect, frame, goal, status } = {}) {
   const parent = await realpath(tmpdir());
   const tmp = await mkdtemp(join(parent, 'galama-duplex-'));
   const calls = [],
@@ -35,7 +35,7 @@ async function rig(t, { target = 'window', effect, frame } = {}) {
       frame,
       observe(goal, refresh) {
         views.push({ goal, refresh });
-        return { choices: actions.filter(row => !ops.some(x => x.label === row.label)) };
+        return { body: status, choices: actions.filter(row => !ops.some(x => x.label === row.label)) };
       },
       async perform(item, value) {
         ops.push({ ...item, value });
@@ -63,7 +63,8 @@ async function rig(t, { target = 'window', effect, frame } = {}) {
     space = db.pref('current');
   const { id } = db.create(space, 'computer', '临时窗口', 'queued', {
     kind: 'computer',
-    goal: target === 'notepad' ? '打开新记事本写入「周会」' : '在标题中填写「月报」，再点击预览。',
+    goal: goal || (target === 'notepad' ? '打开新记事本写入「周会」' : '在标题中填写「月报」，再点击预览。'),
+    readText: Boolean(status),
     target,
     approved: true,
     needsApproval: true,
@@ -332,5 +333,65 @@ test('a resumed viewer receives pixels when the shared request reports no change
   assert.equal(pending[4].since, 0);
   pending[4].resolve({ ...pixels, sequence: 9 });
   assert.equal((await reconnect).sequence, 9);
+  await control('stop');
+});
+
+test('a missing named step soft pauses the original lease until the user continues', async t => {
+  const { app, calls, state, ops, job, control, views, closed } = await rig(t);
+  calls[0].answer(choose(1, '月报'));
+  await tick();
+  calls[1].answer({ action: 'handoff' });
+  await tick();
+  const paused = state();
+  assert.equal(paused.paused, true);
+  assert.match(paused.help, /预览/);
+  assert.equal(app.detail(job().id).receipts.length, 1);
+  assert.equal(closed(), 0);
+  await control('resume');
+  await tick();
+  assert.equal(state().help, undefined);
+  assert.ok(views.at(-1).refresh);
+  assert.deepEqual(
+    calls[2].options.map(x => x.label),
+    ['预览'],
+  );
+  calls[2].answer(choose(2));
+  await tick();
+  calls[3].answer(done);
+  await tick();
+  assert.equal(job().state, 'done');
+  assert.equal(job().payload.operation, undefined);
+  assert.equal(app.detail(job().id).receipts.length, 2);
+  assert.deepEqual(
+    ops.map(x => x.label),
+    ['标题', '预览'],
+  );
+});
+test('a lost readback persists an uncertain boundary, never a retry that replays the effect', async t => {
+  const { app, calls, job, ops, id } = await rig(t, {
+    effect: async () => {
+      throw new InputError('没有回读');
+    },
+  });
+  calls[0].answer(choose(1, '月报'));
+  await tick();
+  assert.equal(job().state, 'attention');
+  assert.equal(app.detail(id).operation, 'uncertain');
+  assert.match(job().note, /可能已生效/);
+  await assert.rejects(app.act({ action: 'retry', id, rev: job().rev }), /请先核对/);
+  assert.equal(ops.length, 1);
+  assert.equal(app.db.jobs("kind='computer'").length, 1);
+});
+
+test('permission to wait locally cannot be steered into sharing visible window text', async t => {
+  const { calls, replace, job, control, ops } = await rig(t, {
+    goal: '点击「预览」，再等到状态栏显示「处理完成」',
+    status: '只在本机出现的文字\n处理完成',
+  });
+  assert.equal(calls[0].body, undefined);
+  await assert.rejects(replace('读取状态栏文字'), /单独批准/);
+  assert.equal(job().state, 'running');
+  assert.equal(calls.length, 1);
+  assert.equal(ops.length, 0);
   await control('stop');
 });

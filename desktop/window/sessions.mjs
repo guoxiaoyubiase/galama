@@ -318,6 +318,9 @@ export function sessionService(app, models, directory, observer, extensions) {
             observedTurn(state, a.command, a.mcp),
           ).catch(() => undefined);
           if (finished?.status === 'completed') return finished;
+          // The dispatcher can finish before the final turn has appeared
+          // in the local stream. Keep reading the same receipt.
+          return { status: 'unknown' };
         }
         return {
           status: r?.status || 'unknown',

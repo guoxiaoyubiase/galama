@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tabs } from '../desktop/main/web-tabs.mjs';
-import { approvedPages, requestedTabs, pageActions } from '../desktop/shared/web-policy.mjs';
+import { citedPages } from '../desktop/host/computer.mjs';
+import { approvedPages, requestedTabs, pageActions, exploreSite } from '../desktop/shared/web-policy.mjs';
 import { validatePlan } from '../desktop/host/luna.mjs';
 import { remaining, eligible, readbackPlan } from '../desktop/host/control-policy.mjs';
 const url = 'https://docs.python.org/3.13/library/math.html',
@@ -110,5 +111,64 @@ test('native scrolling is ordered, named and never inferred from a field value o
       x => x.kind === 'item' || x.kind === 'scrollBottom',
     ),
     false,
+  );
+});
+
+test('only a user-directed search may return to a parent, and no extra links after a literal click', () => {
+  const explore = '请在 ' + url + ' 自主查找数学和统计文档';
+  assert.ok(exploreSite(explore));
+  assert.ok(exploreSite(explore + '，分别引用文档中的原文。'));
+  assert.equal(exploreSite(explore + '，别返回上级。'), false);
+  for (const value of [
+    '只读本页，帮我查找',
+    '「自主查找」',
+    '不要帮我查找',
+    explore + '，不要返回',
+    explore + '。点击「A」',
+    goal,
+  ])
+    assert.equal(exploreSite(value), false, value);
+  const options = { kind: 'follow', label: 'A' };
+  const literal = readbackPlan({ goal: '点击「A」', target: 'browser' });
+  assert.equal(eligible(options, remaining(literal, [])), true);
+  assert.equal(eligible({ kind: 'follow', label: 'B' }, remaining(literal, [options])), false);
+  for (const value of ['只读本页', '请不要点击任何链接', 'only read this page', '不要离开本页'])
+    assert.equal(
+      eligible(options, remaining(readbackPlan({ goal: value, target: 'browser' }), [])),
+      false,
+      value,
+    );
+  assert.ok(eligible(options, remaining(readbackPlan({ goal: explore, target: 'browser' }), [])));
+});
+test('tabs must each carry their own evidence. Unrelated exploration branches can be omitted', () => {
+  const links = [{ url }, { url: second }];
+  const current = 'Tools for the standard library';
+  const text = 'Return the floor of x';
+  const view = { url: second, previous: [{ label: 'A', url, text }] };
+  const plan = { otherQuotes: { A: text } };
+  assert.deepEqual(
+    citedPages(links, view, plan, current).map(p => p.quote),
+    [text, current],
+  );
+  for (const evidence of ['Too short', current, 'Return the […] floor of x'])
+    assert.throws(() => citedPages(links, view, { otherQuotes: { A: evidence } }, current), /原文/);
+  const empty = { otherQuotes: { A: '' } };
+  assert.deepEqual(
+    citedPages(links, view, empty, current).map(p => p.quote),
+    [undefined, current],
+  );
+  view.pages = links.map(p => ({ ...p, loaded: true }));
+  assert.throws(() => citedPages(links, view, empty, current));
+  assert.throws(() => citedPages(links.slice(1), view, plan, current));
+  assert.throws(() =>
+    citedPages(links, { ...view, previous: [{ label: 'A', url: second, text }] }, plan, current),
+  );
+  assert.throws(() =>
+    citedPages(
+      links,
+      { ...view, pages: [...view.pages, { url: 'https://example.com/', loaded: true }] },
+      plan,
+      current,
+    ),
   );
 });

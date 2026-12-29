@@ -41,9 +41,10 @@ export async function execute(engine, job, signal) {
       engine,
       job,
       signal,
-      progress: (note, goal) => {
+      progress: (note, goal, operation) => {
         check();
         const latest = db.job(job.id);
+        const payload = operation ? { ...latest.payload, operation } : latest.payload;
         if (goal) {
           db.tx(() => {
             const title =
@@ -51,19 +52,25 @@ export async function execute(engine, job, signal) {
               ' · ' +
               goal.replace(/\s+/gu, ' ').slice(0, 48);
             db.run('UPDATE jobs SET title=? WHERE id=?', title, job.id);
-            db.change(latest, 'running', note, { ...latest.payload, goal, title });
+            db.change(latest, 'running', note, { ...payload, goal, title });
             db.say(job.space, 'user', '改口 · ' + goal, null, { noMemory: true });
           });
-        } else db.change(latest, 'running', String(note).slice(0, 240));
+        } else db.change(latest, 'running', String(note).slice(0, 240), payload);
         engine.signal();
       },
     });
     ensure(report?.summary && !sensitive(report.summary), '没有可展示的电脑操作结果。');
-    finish(report.attention ? 'attention' : 'done', report.headline || report.summary, {
-      receipts: report.receipts,
-      links: report.links,
-      quote: report.quote,
-    });
+    const headline = report.headline || report.summary;
+    const uncertain = db.job(job.id).payload.operation?.pending;
+    finish(
+      report.attention ? 'attention' : 'done',
+      uncertain ? headline + ' 最后一步可能已生效，请先核对。' : headline,
+      {
+        receipts: report.receipts,
+        links: report.links,
+        quote: report.quote,
+      },
+    );
   } else if (['document', 'compose', 'report'].includes(job.kind)) {
     const isReport = job.kind === 'report';
     let sources,

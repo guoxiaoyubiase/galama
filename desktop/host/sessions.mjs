@@ -536,12 +536,49 @@ export function confirmSession(engine, job, input) {
   };
   engine.run(run());
 }
+// Resume observation of an existing receipt, never its dispatch or a
+// permission decision. A newer turn in the same session is not a match.
+export function canReconnect(job) {
+  const p = job.payload;
+  return !!(
+    job.kind === 'session' &&
+    p.command &&
+    p.link?.id &&
+    p.link.origin &&
+    ((job.state === 'attention' && p.missingSince != null) || (job.state === 'stopped' && p.detached))
+  );
+}
+export async function reconnect(engine, job) {
+  const { db } = engine,
+    p = job.payload;
+  ensure(
+    canReconnect(job) && db.pref('current') === job.space && !engine.inflight.has(job.id),
+    '无法接续这个回合，请先打开原任务核对。',
+  );
+  ensure(
+    !db.get(
+      "SELECT id FROM jobs WHERE kind='session' AND state='scheduled' AND space=? AND json_extract(payload,'$.link.origin')=? AND json_extract(payload,'$.command')=?",
+      job.space,
+      p.link.origin,
+      p.command,
+    ),
+    '这个回合已有跟进记录。',
+  );
+  const current = db.change(job, 'scheduled', '正在核对原回合，不会重新发送任务。', {
+    ...p,
+    detached: undefined,
+    missingSince: undefined,
+    blocked: false,
+    activeExecution: undefined,
+  });
+  engine.signal();
+  await observe(engine, current);
+}
 const labels = {
   accepted: 'ZCode 已接收',
   queued: '已排队，等待原任务执行',
   running: 'ZCode 正在执行',
   needs_attention: '原任务有待办，正在核对请求。',
-  unknown: '等待 ZCode 更新状态',
 };
 async function check(engine, job, signal) {
   const db = engine.db,
@@ -651,8 +688,29 @@ async function check(engine, job, signal) {
     status = 'unknown';
   }
   if (!current()) return;
-  if ((!status || status === 'unknown' || status === 'idle') && engine.now() - (p.seen || job.ts) > 180000) {
-    complete(engine, job, 'attention', '暂时没有可核实的执行状态。请打开原任务核对，未自动重发。');
+  if (!status || status === 'unknown' || status === 'idle') {
+    // A closed app is not a failed poll. Start the grace period on the
+    // first missed read in this process, even if the job is several days old.
+    const now = engine.now();
+    const fresh = p.missingSince == null || p.missingSince < engine.startedAt || p.missingSince > now;
+    if (fresh) {
+      db.change(job, 'scheduled', '正在重连原任务，只核对进度。', {
+        ...p,
+        missingSince: now,
+        blocked: false,
+        activeExecution: undefined,
+      });
+      engine.signal();
+    } else if (now - p.missingSince > 180000) {
+      complete(
+        engine,
+        job,
+        'attention',
+        p.command
+          ? '还没有读到原回合的结果。可以重新跟进，不会再发送任务。'
+          : '暂时没有可核实的执行状态。请打开原任务核对，未自动重发。',
+      );
+    }
     return;
   }
   const waiting = status === 'needs_attention' && attention;
@@ -668,8 +726,9 @@ async function check(engine, job, signal) {
         ? '等待你的许可'
         : (promptKind ? '需要你的确认' : '原任务等待你批准') + (step ? ' · ' + step : '')
       : '原任务有问题等你回答'
-    : (labels[status] || labels.unknown) + (step ? ' · ' + step : '');
+    : (labels[status] || '等待 ZCode 更新状态') + (step ? ' · ' + step : '');
   if (
+    p.missingSince != null ||
     job.note !== note ||
     !!p.blocked !== (status === 'needs_attention') ||
     p.promptStamp !== promptStamp ||
@@ -682,7 +741,7 @@ async function check(engine, job, signal) {
       const answerRequest = promptStamp && (promptStamp === p.promptStamp ? p.answerRequest : randomUUID());
       const updated = db.change(job, 'scheduled', note, {
         ...p,
-        seen: engine.now(),
+        missingSince: undefined,
         blocked,
         promptStamp,
         promptKind,

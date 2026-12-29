@@ -1,4 +1,7 @@
 import test from 'node:test';
+import { backup } from 'node:sqlite';
+import { scan, verifiedFile } from '../desktop/host/files.mjs';
+import { stageDraft } from '../desktop/host/zcode.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm, realpath, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -751,4 +754,233 @@ test('review keeps late reads and never accepts a file mentioned only by the wor
   assert.ok(plan.every(s => reads.includes(s.file) && !changed.has(s.file)));
   assert.equal(plan.reduce((sum, s) => sum + s.source.length, 0) <= 45000, true);
   assert.ok(plan.find(s => s.file === 'docs/1.md').truncated);
+});
+
+test('the running database alone recovers a validated draft, without exit handlers, across a worker fault', async t => {
+  const { app, db, space, settings } = await open(t);
+  const dir = join(settings.dir, 'interrupted');
+  await mkdir(dir);
+  const scratch = join(settings.dir, 'detached');
+  await mkdir(scratch);
+  const before = await scan(scratch);
+  const job = db.create(space, 'assignment', '未验证的草稿', 'running', {
+    kind: 'assignment',
+    mode: 'produce',
+    prompt: '编辑说明',
+    approved: true,
+    needsApproval: true,
+    checks: [],
+  });
+  let written = false;
+  app.worker = {
+    async run(_job, _signal, _progress, _prior, _repair, state, drafts) {
+      assert.ok(state.permitted());
+      await writeFile(join(scratch, 'notes.md'), '阶段一结果');
+      await stageDraft({ scratch, before, baselines: new Map() }, join(settings.dir, 'draft'), files =>
+        drafts.save(files, true),
+      );
+      // Take a consistent image of the live WAL while the job is still
+      // running. No graceful close, failure hook, model or exit scan can
+      // contribute files to this image.
+      assert.equal(db.job(job.id).state, 'running');
+      await backup(db.db, join(dir, 'galama.db'));
+      written = true;
+      throw Error('worker failed after a write');
+    },
+  };
+  app.launch(job);
+  await app.inflight.get(job.id).settled;
+  assert.ok(written);
+  assert.equal(db.job(job.id).state, 'failed');
+  assert.match(db.job(job.id).note, /保留 1 份/);
+  assert.equal(db.activities(space).find(j => j.id === job.id).draftCount, 1);
+  const recovered = new Assistant({ ...settings, dir });
+  recovered.kick = () => {};
+  try {
+    await recovered.tick();
+    const row = recovered.db.job(job.id);
+    assert.equal(row.state, 'interrupted');
+    assert.equal(recovered.inflight.size, 0);
+    assert.equal(recovered.detail(row.id).files.length, 0);
+    assert.equal(recovered.detail(row.id).draftCount, 1);
+    assert.equal((await verifiedFile(row.payload.checkpoint.files[0])).toString(), '阶段一结果');
+    const next = await recovered.act({ action: 'retry', id: row.id, rev: row.rev });
+    assert.equal(recovered.db.job(next).payload.previous, job.id);
+    assert.equal(recovered.db.job(next).state, 'waiting');
+    assert.ok(!recovered.db.job(next).payload.approved);
+  } finally {
+    await recovered.close();
+  }
+});
+test('simultaneous takeovers cannot consume a half-written draft or fork the dependency chain', async t => {
+  const { app, db, space } = await open(t);
+  const job = db.create(space, 'assignment', '在途', 'running', {
+    kind: 'assignment',
+    mode: 'produce',
+    prompt: '编辑说明',
+    approved: true,
+  });
+  const chain = db.create(space, 'compose', '汇总', 'blocked', { depends: [job.id] });
+  const worker = new AbortController();
+  const released = Promise.withResolvers();
+  worker.settled = released.promise.then(() => {
+    const paused = db.job(job.id);
+    assert.equal(paused.state, 'paused');
+    db.change(paused, 'paused', '已暂存', {
+      ...paused.payload,
+      checkpoint: { files: [{ title: 'notes.md' }] },
+    });
+    app.inflight.delete(job.id);
+  });
+  app.inflight.set(job.id, worker);
+  const request = { action: 'handoff', id: job.id, rev: job.rev, answer: '增加摘要' };
+  const first = app.act(request);
+  assert.equal(worker.signal.aborted, true);
+  await assert.rejects(app.act(request), /变化/);
+  await assert.rejects(app.act({ ...request, rev: db.job(job.id).rev }), /正在保存/);
+  assert.equal(db.jobs("kind='assignment'").length, 1);
+  released.resolve();
+  const next = await first;
+  assert.equal(db.job(next).payload.previous, job.id);
+  assert.ok(!db.job(next).payload.approved);
+  assert.equal(db.job(job.id).payload.successor, next);
+  assert.deepEqual(db.job(chain.id).payload.depends, [next]);
+  const stopped = db.job(job.id);
+  await assert.rejects(app.act({ action: 'retry', id: stopped.id, rev: stopped.rev }), /接续任务/);
+  assert.equal(db.jobs("kind='assignment'").length, 2);
+});
+test('a stopped assignment also keeps exactly one successor', async t => {
+  const { app, db, space } = await open(t);
+  const j = db.create(space, 'assignment', '已停止', 'stopped', {
+    kind: 'assignment',
+    mode: 'produce',
+    prompt: '补说明',
+  });
+  const next = await app.act({ action: 'retry', id: j.id, rev: j.rev });
+  assert.equal(db.job(j.id).payload.successor, next);
+  await assert.rejects(app.act({ action: 'retry', id: j.id, rev: j.rev }));
+  assert.equal(db.jobs("kind='assignment'").length, 2);
+});
+test('a legacy interrupted action without a journal cannot become a replayable task', async t => {
+  const { app, db, space, settings } = await open(t);
+  const old = db.create(space, 'computer', '原窗口', 'running', {
+    kind: 'computer',
+    target: 'window',
+    approved: true,
+  });
+  await app.close();
+  const next = new Assistant(settings);
+  try {
+    const j = next.db.job(old.id);
+    assert.equal(j.state, 'interrupted');
+    assert.equal(next.detail(j.id).operation, 'uncertain');
+    await assert.rejects(next.act({ action: 'retry', id: j.id, rev: j.rev }), /先核对/);
+    assert.equal(next.inflight.size, 0);
+  } finally {
+    await next.close();
+  }
+});
+
+test('the worker cannot keep drafts from private turns, or retain new changes after a memory reset', async t => {
+  const { app, db, space } = await open(t);
+  const worker = [];
+  app.worker = {
+    async run(_job, _signal, _progress, _prior, _repair, state, drafts) {
+      worker.push(drafts);
+      if (state) {
+        db.boundary(space);
+        assert.equal(drafts.allowed(), false);
+        assert.equal(drafts.save([{ relative: 'note.md' }], true), false);
+      }
+      throw Error('controlled stop');
+    },
+  };
+  const id = db.say(space, 'user', '请勿记忆', null, { noMemory: true });
+  for (const n of [id, undefined]) {
+    const job = db.create(space, 'assignment', '临时工作', 'running', {
+      kind: 'assignment',
+      n,
+      mode: 'produce',
+      prompt: '修改说明',
+      approved: true,
+    });
+    app.launch(job);
+    await app.inflight.get(job.id).settled;
+    assert.equal(db.job(job.id).payload.checkpoint, undefined);
+  }
+  assert.equal(worker.length, 2);
+  assert.equal(worker[0], undefined);
+  assert.ok(worker[1]);
+});
+
+test('an active handoff tolerates progress only, checks scope again and keeps the original approval single-use', async t => {
+  const { app, db, space } = await open(t);
+  const { route } = await import('../desktop/host/turns.mjs');
+  app.luna.ready = true;
+  const launch = () => {
+    const row = db.create(space, 'assignment', '当前工作', 'running', {
+      kind: 'assignment',
+      prompt: '修订记录',
+      mode: 'produce',
+      approved: true,
+      needsApproval: true,
+      workerModel: 'original',
+      checks: [],
+    });
+    db.say(space, 'assistant', '进行中', row.id);
+    return row;
+  };
+  const job = launch();
+  app.luna.plan = async ctx => {
+    assert.ok(!JSON.stringify(ctx).includes('handoffScope'));
+    db.change(job, 'running', 'ZCode 正在读说明');
+    return {
+      reply: '收到',
+      steps: [{ kind: 'manage', item: 1, action: 'handoff' }],
+      remember: [],
+      intentOnly: true,
+    };
+  };
+  const id = await app.act({
+    action: 'send',
+    space,
+    goal: '请换新任务接手，附上日期',
+    reference: { job: job.id },
+  });
+  await route(app, db.job(id), new AbortController().signal);
+  const offer = db.jobs("kind='manage'").at(-1);
+  assert.equal(offer.state, 'waiting');
+  const running = db.job(job.id);
+  db.change(running, 'running', '保存临时草稿', {
+    ...running.payload,
+    checkpoint: { files: [{ title: 'notes.md' }] },
+  });
+  const approve = () => app.act({ action: 'approve', id: offer.id, rev: offer.rev });
+  await approve();
+  const next = db.job(db.job(job.id).payload.successor);
+  assert.equal(next.payload.previous, job.id);
+  assert.equal(next.payload.approved, true);
+  assert.equal(next.state, 'queued');
+  await assert.rejects(approve, /变化/);
+  for (const change of [
+    { workerModel: 'another' },
+    { root: 'different' },
+    { approved: false },
+    { prompt: '变更' },
+    { depends: ['else'] },
+  ]) {
+    const active = launch();
+    const scope = app.detail(active.id).handoffScope;
+    db.change(active, 'running', '范围已变更', { ...active.payload, ...change });
+    await assert.rejects(
+      app.act({ action: 'handoff', id: active.id, rev: active.rev, scope, answer: '交接' }),
+      /变化/,
+    );
+    assert.ok(!db.job(active.id).payload.successor);
+  }
+  const active = launch();
+  const scope = app.detail(active.id).handoffScope;
+  db.change(active, 'running', '新的纯进度');
+  const card = await app.act({ action: 'handoff', id: active.id, rev: active.rev, scope, answer: '交接' });
+  assert.equal(db.job(card).state, 'waiting');
 });

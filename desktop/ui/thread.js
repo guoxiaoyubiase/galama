@@ -1,6 +1,6 @@
 import { messageText } from './format.js';
 import { jobIconOf } from './work.js';
-import { states, scheduled, busy, networks } from '../shared/labels.mjs';
+import { stateLabel, scheduled, busy, networks } from '../shared/labels.mjs';
 import { act } from './bridge.js';
 import { $, element, svg, span, toast, btn, icon, dateStamp, timeOnly } from './dom.js';
 function message(ui, m, prior, items, files) {
@@ -70,7 +70,24 @@ function message(ui, m, prior, items, files) {
       n.append(referenceLink({ ...item, title: label }));
     }
   }
-  if (m.extra.quote) n.append(element('div', 'quotation', m.extra.quote));
+  const citations = m.extra.links?.filter(link => link.quote);
+  if (citations?.length > 1) {
+    n.append(
+      element(
+        'details',
+        'receiptList',
+        element('summary', '', '逐页原文 · ' + citations.length + ' 页'),
+        ...citations.map(link =>
+          element(
+            'div',
+            '',
+            element('strong', '', link.title || link.url),
+            element('div', 'quotation', link.quote),
+          ),
+        ),
+      ),
+    );
+  } else if (m.extra.quote) n.append(element('div', 'quotation', m.extra.quote));
   if (m.extra.receipts?.length) {
     n.append(
       element(
@@ -122,6 +139,7 @@ function message(ui, m, prior, items, files) {
       for (const f of files.get(j.id) || []) n.append(fileCard(f));
       if (
         j.question ||
+        j.operation ||
         scheduled(j) ||
         j.kind === 'session' ||
         j.kind === 'reminder' ||
@@ -132,9 +150,9 @@ function message(ui, m, prior, items, files) {
       }
       meta.append(
         btn(
-          states[j.state] || '查看详情',
-          j.state === 'done' ? 'check' : jobIconOf(j),
-          () => openPanel('detail', { id: j.id }),
+          j.successor ? '查看接续任务' : stateLabel(j) || '查看详情',
+          j.successor ? 'right' : j.state === 'done' ? 'check' : jobIconOf(j),
+          () => openPanel('detail', { id: j.successor || j.id }),
           'linkButton',
         ),
       );

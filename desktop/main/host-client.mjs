@@ -92,7 +92,7 @@ export function startHost({ base, methods, onEvent, onExit, init }) {
     async close() {
       if (ending) return;
       ending = true;
-      const deadline = setTimeout(() => child.kill(), 3000);
+      const deadline = setTimeout(() => child.kill(), 8000);
       try {
         await rpc.call('close');
       } catch {

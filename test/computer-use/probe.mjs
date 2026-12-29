@@ -50,6 +50,15 @@ export async function probe(name = 'Galama Check ' + randomUUID().slice(0, 8)) {
       async capturing() {
         assert.equal((await lines.next()).value, 'CAPTURING');
       },
+      async checkPointer(target, [x, y]) {
+        assert.ok(['TITLE', 'MATCH'].includes(target));
+        child.stdin.write(target + '-BOUNDS\n');
+        const [left, top, right, bottom, width, height] = (await lines.next()).value.split('|').map(Number);
+        assert.ok(
+          left < x * width && x * width < right && top < y * height && y * height < bottom,
+          JSON.stringify({ target, tip: [x * width, y * height], bounds: [left, top, right, bottom] }),
+        );
+      },
       async read() {
         child.stdin.write('READ\n');
         const values = (await lines.next()).value.split('|');

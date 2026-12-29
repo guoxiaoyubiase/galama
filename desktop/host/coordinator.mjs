@@ -2,10 +2,11 @@ import { advanceSchedule, nextOccurrence, periodText } from './schedule.mjs';
 // Work is published transactionally. A blocked step can only consume earlier,
 // successful results from the same main conversation, never raw tool instructions.
 import { ensure, text } from '../shared/spec.mjs';
-import { sensitive } from '../shared/content.mjs';
+import { digest, sensitive } from '../shared/content.mjs';
 import { inputs, evidence, excerpts } from './evidence.mjs';
 import { connected, labelSchedule, currentBrief } from './worklines.mjs';
 import { fmt } from './actions.mjs';
+import { resumeOperation } from './operation.mjs';
 
 const unfinished = new Set(['blocked', 'queued', 'waiting', 'running', 'checking', 'paused', 'routing']);
 export function setLine(db, job, n) {
@@ -100,6 +101,77 @@ export const canHandoff = j =>
     'interrupted',
     'failed',
   ].includes(j.state);
+// A running worker may announce a read or replace its unpublished draft
+// while the user types. Bind the offer to everything else, including the
+// complete instructions, permissions, model, project and dependency scope.
+// No state transition, question or approval is covered by this exception.
+export function handoffScope(job) {
+  if (job.kind !== 'assignment' || job.state !== 'running') return;
+  const { checkpoint, ...scope } = job.payload;
+  return digest(JSON.stringify([job.id, job.space, job.ts, job.title, scope]));
+}
+export function sameHandoff(job, rev, scope) {
+  return (
+    job.rev === rev ||
+    (Number.isInteger(rev) &&
+      rev > 0 &&
+      rev < job.rev &&
+      typeof scope === 'string' &&
+      scope === handoffScope(job))
+  );
+}
+
+// Both chat and the activity rail create the same single-use offer. Move
+// dependencies only once and close the old card, even on a rapid double click.
+export function offerOperation(engine, job) {
+  const { db } = engine;
+  const p = resumeOperation(job);
+  ensure(
+    !engine.inflight.has(job.id) && connected(db, job.space, p.root, p.line),
+    '请在原目标释放后再继续。',
+  );
+  return db.tx(() => {
+    const state = blockedState(p);
+    const next = db.create(
+      job.space,
+      'computer',
+      job.title,
+      state,
+      p,
+      state === 'blocked' ? '等待前序任务' : p.approval,
+    );
+    db.change(job, 'archived', '已将操作记录转交给接续任务。', { ...job.payload, successor: next.id });
+    redirect(db, job, next);
+    return next;
+  });
+}
+
+// Stop the exact worker and join its final file scan before creating a
+// successor. Other actions cannot consume a half-written checkpoint.
+export async function settleHandoff(engine, job, addition) {
+  ensure(canHandoff(job), '这项工作当前不能交接。');
+  if (addition) supplemented(job.payload, addition);
+  const active = engine.inflight.get(job.id);
+  if (!active?.settled || !['running', 'checking'].includes(job.state)) return job;
+  pauseWork(engine, job);
+  engine.signal();
+  await active.settled;
+  ensure(!engine.closed && !engine.maintenance, '工作已暂停，请稍后核对草稿。');
+  const paused = engine.db.job(job.id);
+  ensure(paused.state === 'paused' && !engine.inflight.has(job.id), '任务已变化，已取消交接。');
+  return paused;
+}
+
+function supplemented(payload, addition) {
+  const reply = text(addition, 1600, '补充要求');
+  ensure(!sensitive(reply), '请去除凭证或敏感信息。');
+  const note = (payload.question ? '\n待答问题（资料）　' + payload.question : '') + '\n用户补充　' + reply;
+  return {
+    prompt: text(payload.prompt + note, 6900, '补充后的任务'),
+    original: (payload.original || payload.prompt) + note,
+  };
+}
+
 export function repeatAssignment(engine, job, addition = '', { confirmedHandoff, fresh = false } = {}) {
   // Only the in-process confirmation for the exact offered scope may combine
   // the handoff and approval. Toolbar requests and retries require a new card.
@@ -118,8 +190,10 @@ export function repeatAssignment(engine, job, addition = '', { confirmedHandoff,
     );
   }
   const db = engine.db;
+  ensure(!job.payload.successor, '这项工作已有接续任务，请打开后续进度。');
   ensure(job.state !== 'paused' || !engine.inflight.has(job.id), '正在保存暂停前的工作，请稍后继续。');
   const p = { ...job.payload };
+  ensure(db.job(job.id).rev === job.rev, '任务已变化，请重新核对。');
   ensure(connected(db, job.space, p.root, p.line), '任务所属项目已断开。');
   if (p.checkpoint?.files?.length || db.get('SELECT id FROM files WHERE job=?', job.id)) {
     p.previous = job.id;
@@ -148,21 +222,19 @@ export function repeatAssignment(engine, job, addition = '', { confirmedHandoff,
     'grantId',
   ])
     delete p[k];
-  if (addition) {
-    const reply = text(addition, 1600, '补充要求');
-    ensure(!sensitive(reply), '请去除凭证或敏感信息。');
-    const note =
-      (job.payload.question ? '\n待答问题（资料）　' + job.payload.question : '') + '\n用户补充　' + reply;
-    p.prompt = text(p.prompt + note, 6900, '补充后的任务');
-    p.original = (p.original || job.payload.prompt) + note;
-  }
+  if (addition) Object.assign(p, supplemented(job.payload, addition));
   p.predecessor = job.id;
   p.freshSession = confirmedHandoff ? confirmedHandoff.payload.freshSession === true : fresh;
   p.needsApproval = true;
   p.approval =
     '继续这项工作需要重新确认。\n' +
-    (job.payload.approval?.replace(/^继续这项工作需要重新确认。\n/, '') ||
-      '将在副本中执行，不直接改动原件。');
+    (job.payload.checkpoint?.files?.length
+      ? '已保留 ' + job.payload.checkpoint.files.length + ' 份草稿，将核对内容和项目原件。\n'
+      : '') +
+    (job.payload.approval?.replace(
+      /^继续这项工作需要重新确认。\n(?:已保留 \d+ 份草稿，将核对内容和项目原件。\n)?/,
+      '',
+    ) || '将在副本中执行，不直接改动原件。');
   if (confirmedHandoff) {
     p.approved = true;
     p.n = confirmedHandoff.payload.n;
@@ -185,8 +257,13 @@ export function repeatAssignment(engine, job, addition = '', { confirmedHandoff,
       state === 'blocked' ? '正在等前序工作' : p.approved ? '已确认交接，等待执行' : waitText(p),
     );
     if (['paused', 'queued', 'waiting', 'checking', 'running', 'blocked'].includes(job.state))
-      db.finish(job, 'stopped', '已交给后续任务继续。', { related: next.id });
-    else if (['attention', 'interrupted', 'failed'].includes(job.state))
+      db.finish(
+        { ...job, payload: { ...job.payload, successor: next.id } },
+        'stopped',
+        '已交给后续任务继续。',
+        { related: next.id },
+      );
+    else if (['attention', 'interrupted', 'failed', 'stopped'].includes(job.state))
       db.change(job, 'archived', '已交给后续任务继续。', { ...job.payload, successor: next.id });
     setLine(
       db,

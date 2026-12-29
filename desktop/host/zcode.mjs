@@ -311,8 +311,8 @@ function diff(before, after) {
   return changes;
 }
 
-// The worker has exited before this runs. Read the same bounded, non-linked
-// text files on both paths. A paused draft is never a published delivery.
+// A live checkpoint and the final delivery share the same file checks.
+// A changed digest during either copy invalidates the entire staged set.
 async function stage({ scratch, before, baselines, root }, dest, key, info) {
   const from = await target(scratch, key);
   const bytes = await bytesAt(from.file, from.stat);
@@ -335,21 +335,37 @@ async function stage({ scratch, before, baselines, root }, dest, key, info) {
     },
   };
 }
-export async function stagePause(work, dest, save) {
-  const after = await scan(work.scratch);
-  ensure(!after.skipped, '暂停前的副本包含不能核对的文件。');
+export async function stageDraft(work, dest, save, signal) {
+  const after = await scan(work.scratch, undefined, signal);
+  ensure(!after.skipped, '工作副本包含不能核对的文件。');
   const changes = diff(work.before, after);
   if (!changes.length) return;
   await mkdir(dirname(dest), { recursive: true });
   await mkdir(dest);
+  const created = await lstat(dest);
+  async function discard() {
+    const entry = await lstat(dest);
+    if (
+      entry.isDirectory() &&
+      !entry.isSymbolicLink() &&
+      entry.dev === created.dev &&
+      entry.ino === created.ino &&
+      !relative(await realpath(dest), dest)
+    )
+      await rm(dest, { recursive: true, force: true, maxRetries: 3 });
+  }
   let kept = false;
   try {
     const files = [];
-    for (const [key, info] of changes) files.push((await stage(work, dest, key, info)).file);
+    for (const [key, info] of changes) {
+      signal?.throwIfAborted();
+      files.push((await stage(work, dest, key, info)).file);
+    }
+    signal?.throwIfAborted();
     kept = save(files);
+    if (kept) return discard;
   } finally {
-    if (!kept && !(await lstat(dest)).isSymbolicLink() && !relative(await realpath(dest), dest))
-      await rm(dest, { recursive: true, force: true, maxRetries: 3 });
+    if (!kept) await discard();
   }
 }
 
@@ -362,7 +378,7 @@ export class Worker {
     this.dir = dir;
     this.#key = key;
   }
-  async run(job, signal, progress, prior = [], repair, continuation, pause) {
+  async run(job, signal, progress, prior = [], repair, continuation, drafts) {
     ensure(this.#key, '请先配置模型。');
     const { mode, root, checks } = job.payload;
     const model = modelId(job.payload.workerModel === '' ? undefined : job.payload.workerModel);
@@ -376,7 +392,24 @@ export class Worker {
     await access(this.exe);
     await mkdir(dirname(base), { recursive: true });
     await mkdir(base, { recursive: false });
-    let work;
+    let work,
+      version = 0;
+    // Keep at most one live version. Publish a new pointer only after the
+    // full delta has been read back and before discarding the previous set.
+    async function capture(live = false) {
+      if (!work || mode !== 'produce' || !drafts?.allowed()) return;
+      const dest = join(dirname(results), 'd' + round + '-' + ++version);
+      const release = await stageDraft(
+        work,
+        dest,
+        files => drafts.save(files, live),
+        live ? signal : undefined,
+      );
+      if (!release) return;
+      const old = drafts.discard;
+      drafts.discard = release;
+      await old?.().catch(() => {});
+    }
     try {
       const { scratch, user, flags } = await prepareWorkspace(base, this.bundle, mode);
       progress('正在准备独立工作副本');
@@ -488,7 +521,7 @@ export class Worker {
       );
       let raw;
       work = { scratch, before, baselines, root };
-      const activity = trackActivity(user, scratch, model, progress, signal);
+      const activity = trackActivity(user, scratch, model, progress, signal, () => capture(true));
       try {
         const r = await runChild(
           this.exe,
@@ -702,10 +735,12 @@ export class Worker {
                         ? '未通过全部文件检查'
                         : '',
       };
+    } catch (error) {
+      // runChild joins process exit. A failed model call after an earlier
+      // write is recoverable just like a pause, without retrying the call.
+      if (drafts) await capture().catch(drafts.failed);
+      throw error;
     } finally {
-      if (signal.aborted && work && mode === 'produce' && pause?.allowed()) {
-        await stagePause(work, join(dirname(results), 'paused'), pause.save).catch(pause.failed);
-      }
       // Only this attempt's ephemeral COPY and CLI profile, never the linked folder or outputs.
       if (
         inside(join(this.dir, 'runs'), base) &&
